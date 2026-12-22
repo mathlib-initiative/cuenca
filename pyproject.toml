@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cuenca"
+version = "0.1.0"
+description = "Deployment tools for the Cuenca Lean build service"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+cuenca = "cuenca.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["python"]

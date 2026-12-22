@@ -1,0 +1,12 @@
+[Unit]
+Description=Start requests for cuenca attempts and source preparations
+
+[Path]
+DirectoryNotEmpty=/var/lib/cuenca/host/attempts/start
+DirectoryNotEmpty=/var/lib/cuenca/host/preparations/start
+Unit=cuenca-attempts.service
+# A burst of attempts is normal, so the path unit has no trigger limit.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=multi-user.target

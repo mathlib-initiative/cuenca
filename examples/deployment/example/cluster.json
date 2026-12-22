@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "name": "cuenca",
+  "operator_cidrs": [
+    "203.0.113.7/32"
+  ],
+  "execution": {
+    "min_free_bytes": 10737418240
+  },
+  "nodes": {
+    "control": {
+      "role": "control",
+      "instance_id": "6bbf170d-2f68-43a0-813a-4329e69380cf",
+      "public_ipv4": "198.51.100.10",
+      "overlay_ipv4": "10.79.0.10",
+      "ssh_host_key": "REPLACE_WITH_VERIFIED_SSH_ED25519_HOST_KEY",
+      "ssh_port": 22
+    },
+    "head-1": {
+      "role": "worker",
+      "instance_id": "1557e8ba-51bf-42ca-aabe-ba1e340863ec",
+      "public_ipv4": "198.51.100.20",
+      "overlay_ipv4": "10.79.0.20",
+      "ssh_host_key": "REPLACE_WITH_VERIFIED_SSH_ED25519_HOST_KEY",
+      "ssh_port": 22,
+      "cpus": 32,
+      "memory_mb": 120000,
+      "slots": 32,
+      "data_gib": 500,
+      "max_workers": 1,
+      "max_running_attempts": 1,
+      "attempt_head_worker_slots": 32,
+      "preparation": {
+        "max_preparations": 1
+      }
+    },
+    "worker-1": {
+      "role": "worker",
+      "instance_id": "cfd2482c-b802-4b05-b063-aa559b0e2e22",
+      "public_ipv4": "198.51.100.30",
+      "overlay_ipv4": "10.79.0.30",
+      "ssh_host_key": "REPLACE_WITH_VERIFIED_SSH_ED25519_HOST_KEY",
+      "ssh_port": 22,
+      "cpus": 16,
+      "memory_mb": 60000,
+      "slots": 16,
+      "data_gib": 250,
+      "max_workers": 1,
+      "max_running_attempts": 0,
+      "attempt_head_worker_slots": 0,
+      "worker_input_cache": {
+        "max_bytes": 107374182400,
+        "max_entries": 400000,
+        "min_free_bytes": 53687091200
+      }
+    },
+    "worker-2": {
+      "role": "worker",
+      "instance_id": "129b4b1e-85a8-48a7-9674-8aca06690d44",
+      "public_ipv4": "198.51.100.31",
+      "overlay_ipv4": "10.79.0.31",
+      "ssh_host_key": "REPLACE_WITH_VERIFIED_SSH_ED25519_HOST_KEY",
+      "ssh_port": 22,
+      "cpus": 8,
+      "memory_mb": 30000,
+      "slots": 8,
+      "data_gib": 200,
+      "max_workers": 1,
+      "max_running_attempts": 0,
+      "attempt_head_worker_slots": 0,
+      "worker_input_cache": {
+        "max_bytes": 64424509440,
+        "max_entries": 250000,
+        "min_free_bytes": 53687091200
+      }
+    }
+  }
+}

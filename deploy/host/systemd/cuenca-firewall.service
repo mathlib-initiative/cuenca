@@ -1,0 +1,14 @@
+[Unit]
+Description=Cuenca host network boundary
+Before=cuenca-host.service
+After=network-pre.target nftables.service
+Conflicts=nftables.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft -f /etc/cuenca/firewall.nft
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

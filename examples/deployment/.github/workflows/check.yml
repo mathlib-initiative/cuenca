@@ -1,0 +1,43 @@
+# Checks every cluster directory (a top-level directory with a cluster.json) with
+# the Cuenca tools of the release that its release.json pins. The check reads only
+# the repository and the public release; it needs no secret and contacts no host.
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check each cluster directory with the tools of its release
+        run: |
+          set -euo pipefail
+          checked=0
+          for inventory in */cluster.json; do
+            test -f "$inventory" || continue
+            cluster=${inventory%/cluster.json}
+            echo "Check $cluster"
+            read -r url sha256 < <(python3 -I -c 'import json, sys; p = json.load(open(sys.argv[1])); print(p["manifest_url"], p["manifest_sha256"])' "$cluster/release.json")
+            tools="$RUNNER_TEMP/tools-$sha256"
+            if ! test -d "$tools"; then
+              curl -fsSLo "$RUNNER_TEMP/manifest.json" "$url"
+              echo "$sha256  $RUNNER_TEMP/manifest.json" | sha256sum -c
+              read -r installer installer_sha256 < <(python3 -I -c 'import json, sys; a = json.load(open(sys.argv[1]))["artifacts"]["installer"]; print(a["url"], a["sha256"])' "$RUNNER_TEMP/manifest.json")
+              curl -fsSLo "$RUNNER_TEMP/install.py" "$installer"
+              echo "$installer_sha256  $RUNNER_TEMP/install.py" | sha256sum -c
+              python3 -I "$RUNNER_TEMP/install.py" --manifest "$url" --sha256 "$sha256" --prefix "$tools"
+            fi
+            cuenca="$tools/current/bin/cuenca"
+            release=$("$cuenca" cluster --deployment "$cluster" release --output "$RUNNER_TEMP/release-$sha256")
+            "$cuenca" cluster --deployment "$cluster" --state-root "$RUNNER_TEMP/state" check --offline --release "$release"
+            checked=$((checked + 1))
+          done
+          test "$checked" -gt 0

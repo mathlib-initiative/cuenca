@@ -1,0 +1,57 @@
+[Unit]
+Description=Cuenca request controller
+Wants=network-online.target
+After=network-online.target wg-quick@cuenca.service cuenca-firewall.service
+Requires=wg-quick@cuenca.service cuenca-firewall.service
+# The control node's installer (host/control_install.py) writes this configuration.
+ConditionPathExists=/etc/cuenca-controller/controller.json
+
+[Service]
+Type=simple
+User=cuenca-controller
+Group=cuenca-controller
+# /config is the configuration, read-only, with the controller's identity of the
+# state volume at /config/identity, and /state/controller is the store on the
+# state volume. The mount points /config, /state and
+# /etc/cuenca-controller/identity exist (control_install.py).
+TemporaryFileSystem=/state:ro
+BindReadOnlyPaths=/etc/cuenca-controller:/config
+BindReadOnlyPaths=/var/lib/cuenca-control/identity/controller:/config/identity
+BindPaths=/var/lib/cuenca-control/controller:/state/controller
+ExecStart=/opt/cuenca-control/current/bin/cuenca-controller --config /config/controller.json --state /state/controller --listen 127.0.0.1:8095 --public-listen 127.0.0.1:8097
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictNamespaces=yes
+RestrictRealtime=yes
+ProtectClock=yes
+ProtectHostname=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# The files of the other control services stay out of view.
+InaccessiblePaths=-/etc/cuenca-cache -/etc/cuenca-observer -/etc/cuenca-intake-tunnel -/etc/cuenca-dashboard -/etc/wireguard -/var/lib/cuenca-control/cache -/var/lib/cuenca-control/catalog -/var/lib/cuenca-control/wireguard
+MemoryMax=512M
+MemorySwapMax=0
+CPUQuota=100%
+TasksMax=512
+
+[Install]
+WantedBy=multi-user.target

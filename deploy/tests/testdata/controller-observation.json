@@ -1,0 +1,96 @@
+{
+  "version": 2,
+  "requests": [
+    {
+      "request": {
+        "request_id": "build-1",
+        "project": "rh",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "targets": ["Main"],
+        "source_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "preparation": {
+        "number": 1,
+        "machine": "head",
+        "placed": "2026-11-24T14:58:00.5Z",
+        "ended": "2026-11-24T14:58:00.9Z",
+        "outcome": "succeeded",
+        "reason": "",
+        "reused": true
+      },
+      "sequence": 7,
+      "submitted": "2026-11-24T14:58:00.123456789Z",
+      "state": "failed",
+      "blocked_reason": "",
+      "failure": "build",
+      "reason": "",
+      "problem": true,
+      "toolchain": "leanprover/lean4:v4.0.0",
+      "retryable": false,
+      "cancel_requested": false,
+      "ended": "2026-11-24T15:30:00Z",
+      "cache": {"state": "published", "problem": false},
+      "attempts": [
+        {
+          "name": "build-1-a1",
+          "machine": "head",
+          "workers": ["worker-01"],
+          "worker_slots": 8,
+          "worker_slots_by_host": {},
+          "late_workers": 0,
+          "head_worker_slots": 4,
+          "placed": "2026-11-24T14:58:01Z",
+          "started": "2026-11-24T14:58:02Z",
+          "seen": null,
+          "ended": "2026-11-24T15:05:00Z",
+          "confirmed": true,
+          "outcome": "abandoned",
+          "failure": "infrastructure",
+          "reason": "lost",
+          "native_cache": false,
+          "cache_preparation_pending": false,
+          "cache_preparation_problem": false,
+          "cache_publication_deadline": null,
+          "cache_publication_deferred_at": null,
+          "head_recovery_required": false,
+          "cleanup_deferred_workers": [],
+          "cleanup_reconciliation": null,
+          "result": null,
+          "hosts": null
+        },
+        {
+          "name": "build-1-a2",
+          "machine": "head",
+          "workers": ["worker-01", "worker-02", "unlisted-host"],
+          "worker_slots": 0,
+          "worker_slots_by_host": {"worker-01": 8, "worker-02": 16, "unlisted-host": 4},
+          "late_workers": 1,
+          "head_worker_slots": 4,
+          "placed": "2026-11-24T15:05:10Z",
+          "started": "2026-11-24T15:05:11Z",
+          "seen": "2026-11-24T15:25:00Z",
+          "ended": "2026-11-24T15:30:00Z",
+          "confirmed": true,
+          "outcome": "failed",
+          "failure": "build",
+          "reason": "",
+          "native_cache": true,
+          "cache_preparation_pending": false,
+          "cache_preparation_problem": false,
+          "cache_publication_deadline": "2026-11-24T16:00:00Z",
+          "cache_publication_deferred_at": "2026-11-24T15:30:00Z",
+          "head_recovery_required": false,
+          "cleanup_deferred_workers": ["worker-02"],
+          "cleanup_reconciliation": {"attempt": "build-1-a2", "verified_at": "2026-11-24T15:29:00Z"},
+          "result": {"state": "failed", "remote_jobs": 1234, "cleanup": false, "template": "", "template_miss": "no_match"},
+          "hosts": [
+            {"name": "head", "jobs": 34, "bytes_from_head": 0, "bytes_from_peers": 0, "bytes_to_head": 0, "transfer_ms": 0, "run_ms": 41000},
+            {"name": "worker-01", "jobs": 800, "bytes_from_head": 1500000000, "bytes_from_peers": 250000000, "bytes_to_head": 900000000, "transfer_ms": 380000, "run_ms": 2400000},
+            {"name": "unlisted-host", "jobs": 390, "bytes_from_head": 600000000, "bytes_from_peers": 0, "bytes_to_head": 410000000, "transfer_ms": 150000, "run_ms": 1100000},
+            {"name": "", "jobs": 10, "bytes_from_head": 0, "bytes_from_peers": 0, "bytes_to_head": 0, "transfer_ms": 0, "run_ms": 9000}
+          ]
+        }
+      ]
+    }
+  ]
+}

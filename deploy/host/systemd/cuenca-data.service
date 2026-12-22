@@ -1,0 +1,20 @@
+[Unit]
+Description=Cuenca data filesystem
+# The image holds a Btrfs filesystem. The loop device reads and writes the
+# image directly, so its pages are not cached a second time.
+# user_subvol_rm_allowed lets the runtime's user delete a build's snapshots
+# with one call each.
+DefaultDependencies=no
+After=local-fs.target
+Before=docker.service cuenca-host.service
+ConditionPathExists=/var/lib/cuenca-data.img
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -ec 'mountpoint -q /var/lib/cuenca && exit 0; mkdir -p /var/lib/cuenca; device=$(losetup --find --show --direct-io=on /var/lib/cuenca-data.img); mount -t btrfs -o noatime,nodiscard,user_subvol_rm_allowed "$device" /var/lib/cuenca'
+ExecStop=/bin/sh -ec 'device=$(findmnt -no SOURCE /var/lib/cuenca); umount /var/lib/cuenca; losetup -d "$device"'
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

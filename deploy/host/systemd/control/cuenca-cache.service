@@ -1,0 +1,58 @@
+[Unit]
+Description=Cuenca cache service (native Lake artifact publication and private read gateway)
+Wants=network-online.target
+After=network-online.target wg-quick@cuenca.service cuenca-firewall.service cuenca-controller.service
+Requires=wg-quick@cuenca.service cuenca-firewall.service
+# The operator's cache service installation (services cache) writes this configuration.
+ConditionPathExists=/etc/cuenca-cache/cache.json
+
+[Service]
+Type=simple
+User=cuenca-cache
+Group=cuenca-cache
+# /config is the configuration, read-only, with the profile catalog of the
+# state volume writable inside it and the service's identity of the state volume
+# read-only at /config/identity, and /state is the service's state. The mount
+# points /config, /state, /etc/cuenca-cache/native-lake-cache and
+# /etc/cuenca-cache/identity exist (control_install.py).
+BindReadOnlyPaths=/etc/cuenca-cache:/config
+BindReadOnlyPaths=/var/lib/cuenca-control/identity/cache:/config/identity
+BindPaths=/var/lib/cuenca-control/catalog:/config/native-lake-cache
+BindPaths=/var/lib/cuenca-control/cache:/state
+ExecStart=/opt/cuenca-control/current/bin/cuenca-cache serve --config /config/cache.json
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictNamespaces=yes
+RestrictRealtime=yes
+ProtectClock=yes
+ProtectHostname=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# The files of the other control services stay out of view.
+InaccessiblePaths=-/etc/cuenca-controller -/etc/cuenca-observer -/etc/cuenca-intake-tunnel -/etc/cuenca-dashboard -/etc/wireguard -/var/lib/cuenca-control/controller -/var/lib/cuenca-control/wireguard
+MemoryMax=2G
+MemorySwapMax=0
+CPUQuota=200%
+TasksMax=512
+
+[Install]
+WantedBy=multi-user.target

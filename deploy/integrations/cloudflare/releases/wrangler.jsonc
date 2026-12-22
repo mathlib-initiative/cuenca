@@ -1,0 +1,12 @@
+{
+  "name": "example-cuenca-releases",
+  "main": "reader.js",
+  "compatibility_date": "2026-11-25",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "vars": {
+    "RELEASE_PREFIX": "releases/cuenca/"
+  },
+  "r2_buckets": [{ "binding": "RELEASES", "bucket_name": "example-private-releases" }],
+  "routes": [{ "pattern": "releases.example.org", "custom_domain": true }]
+}

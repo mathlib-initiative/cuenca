@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "toolchains": {
+    "leanprover/lean4:v4.37.0-rc1": {
+      "amd64": {
+        "url": "https://REPLACE_WITH_TOOLCHAIN_HOST/leanprover--lean4---v4.37.0-rc1-amd64.tar.zst",
+        "sha256": "REPLACE_WITH_TOOLCHAIN_RC1_SHA256",
+        "bytes": 0,
+        "source_commit": "REPLACE_WITH_TOOLCHAIN_RC1_COMMIT"
+      }
+    },
+    "leanprover/lean4:v4.37.0-rc2": {
+      "amd64": {
+        "url": "https://REPLACE_WITH_TOOLCHAIN_HOST/leanprover--lean4---v4.37.0-rc2-amd64.tar.zst",
+        "sha256": "REPLACE_WITH_TOOLCHAIN_RC2_SHA256",
+        "bytes": 0,
+        "source_commit": "REPLACE_WITH_TOOLCHAIN_RC2_COMMIT"
+      }
+    }
+  }
+}

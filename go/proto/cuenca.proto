@@ -1,0 +1,401 @@
+// The control messages of a distributed build. There are two services:
+//
+//   CoordinatorService: worker pool, artifact registry and metrics.
+//   WorkerService:      job execution and readiness of one worker.
+//
+// Files do not travel in these messages. Each worker has an HTTP/2 endpoint
+// at /artifact/<rel> for PUT and GET, with streamed bodies and optional
+// compression.
+//
+// Paths:
+//   * Every path field is an absolute path on the head. A worker translates
+//     it with the manifest's head roots and its own configured roots.
+//   * A worker rewrites the paths in setup.json when it receives the file
+//     through PUT /artifact.
+
+syntax = "proto3";
+
+package cuenca.v1;
+
+option go_package = "github.com/mathlib-initiative/cuenca/go/proto/cuencapb";
+
+// Shared messages
+
+// Manifest is one job's spawn recipe plus its input/output sets. Fields
+// 1-7 mirror the driver manifest's command and declared files. The four
+// head roots (fields 8-11) are not part of the JSON: the stub derives them
+// from its environment and dirname(cmd) before it sends the manifest.
+message Manifest {
+  string job_id          = 1;
+  string cmd             = 2;
+  repeated string args   = 3;
+  map<string, string> env = 4;
+  optional string cwd    = 5;
+  repeated string inputs  = 6;
+  repeated string outputs = 7;
+  string workspace        = 8;
+  string lake_home        = 9;
+  string toolchain        = 10;
+  string toolchain_root   = 11;
+  string attempt_id       = 12; // supplied by the orchestrator, not Lake JSON
+  // Schema 2 (compact job inputs): the head path of the job's closure node
+  // and whether the worker fills the setup file's empty `importArts` from
+  // the closure expansion before `Run`. Schema 1 leaves both unset.
+  string closure          = 13;
+  bool   fill_setup       = 14;
+  int32  schema           = 15;
+  // Only 0 (conservative artifacts) is supported. Value 1 is reserved;
+  // workers reject it.
+  uint32 artifact_policy = 16;
+  // Stub-owned JSON fragment transport, independent of Lake manifest schemas.
+  uint32 json_transport_version = 17;
+  repeated ResolvedJSON resolved_json = 18;
+}
+
+message ResolvedJSON {
+  string path = 1; // original head input path
+  string digest = 2; // root fragment SHA-256
+  bool tree = 3;
+}
+
+// HeadRoots holds the manifest's path roots, for calls (e.g. Precheck) that
+// do not need the whole manifest.
+message HeadRoots {
+  string workspace      = 1;
+  string lake_home      = 2;
+  string toolchain      = 3;
+  string toolchain_root = 4;
+  string attempt_id = 5;
+}
+
+// PeerLoc identifies a single worker holding a given artifact.
+message PeerLoc {
+  int32  worker_id = 1;
+  string url       = 2;
+}
+
+// CoordinatorService
+
+service CoordinatorService {
+  // RegisterWorker (rather than just "Register") avoids a name collision
+  // with Go's grpc.ServerRegistrar pattern in callers.
+  rpc RegisterWorker (RegisterReq) returns (RegisterResp);
+  rpc Assign   (AssignReq)   returns (AssignResp);   // blocks until a worker is free
+  rpc Release  (ReleaseReq)  returns (ReleaseResp);
+  rpc Renew    (ReleaseReq)  returns (ReleaseResp); // extends only a live assignment
+  rpc Announce (AnnounceReq) returns (AnnounceResp);
+  rpc Locate   (LocateReq)   returns (LocateResp);
+  rpc Report   (JobReport)   returns (ReportResp);
+  rpc Status   (StatusReq)   returns (StatusResp);
+  rpc Metrics  (MetricsReq)  returns (MetricsResp);  // pulls each worker's GetMetrics
+}
+
+message RegisterReq  {
+  string grpc_address = 1;
+  string blob_address = 2;
+  // slots is the worker's job-concurrency capacity (typically the worker's
+  // CPU count). The coordinator's Assign blocks until any worker has a
+  // free slot; one worker can have up to `slots` outstanding /Run calls.
+  // A worker that doesn't supply slots defaults to 1.
+  int32  slots        = 3;
+  string attempt_id = 4;
+  string instance_id = 5; // changes when the worker process restarts
+  // participant_id is the workspace participant of the worker ("head",
+  // "worker-1", ...). The coordinator sums job reports by participant.
+  string participant_id = 6;
+  // memory_limit_bytes is the memory that the worker's jobs may use
+  // together: the smallest cgroup memory.max over the worker's cgroup and
+  // its ancestors, or the host's memory without one. Zero means unknown:
+  // the coordinator then places jobs on the worker by its slots alone.
+  int64 memory_limit_bytes = 7;
+}
+message RegisterResp { int32 worker_id = 1; string attempt_id = 2; }
+
+message AssignReq    {
+  // Optional affinity hint: head-relative paths the job will read. The coord
+  // may use these to prefer a free worker that already holds the most of them.
+  // Empty list = no hint; coord falls back to its default chooser.
+  repeated string input_paths = 1;
+  // Workers whose infrastructure failed this job. Addresses remain meaningful
+  // after a coordinator restart, unlike coordinator-assigned worker IDs.
+  repeated string excluded_grpc_addresses = 2;
+  string attempt_id = 3;
+  // The manifest's job ID (module and action). The coordinator looks up the
+  // job's measured memory. Empty or unknown: the job is placed by slots alone.
+  // The estimate orders and spaces jobs; it never decides Lake validity.
+  string job_id = 4;
+}
+message AssignResp   {
+  int32  worker_id    = 1;
+  string grpc_address = 2;  // for gRPC RPCs against this worker
+  string blob_address = 3;  // for /artifact HTTP/2 calls
+  string assignment_id = 4; // opaque reservation identity, unique across restarts
+  string attempt_id = 5;
+  int64 lease_ttl_ns = 6; // zero: no renewal support or expiry disabled
+  // The job's estimated peak memory, which the assignment reserves on the
+  // worker until it is released or expires. Zero: no estimate.
+  int64 memory_estimate_bytes = 7;
+}
+
+message ReleaseReq   {
+  int32 worker_id = 1;
+  // Echo AssignResp.assignment_id. Required.
+  string assignment_id = 2;
+  string attempt_id = 3;
+}
+message ReleaseResp  { bool  ok        = 1; }
+
+message AnnounceReq {
+  int32 worker_id = 1;
+  repeated string paths = 2;
+  string attempt_id = 3;
+  // Paths whose contents depend on this worker's layout. The coordinator
+  // excludes them from peer discovery without interpreting their filenames.
+  repeated string worker_local_paths = 4;
+}
+message AnnounceResp { bool  ok        = 1; int32 registered = 2; }
+
+message LocateReq    {
+  repeated string paths = 1;
+  string attempt_id = 2;
+  // Bounded clients request only a few alternative peers per path.
+  uint32 max_peers = 3;
+  int32 exclude_worker_id = 4;
+}
+message LocateResp   {
+  // Keyed by head-side path. Paths with no peers are omitted from the map.
+  map<string, PeerList> peers_by_path = 1;
+}
+message PeerList     { repeated PeerLoc peers = 1; }
+
+message JobReport {
+  string job_id            = 1;
+  int32  worker_id         = 2;
+  int64  bytes_uploaded    = 3;
+  int64  bytes_peer_fetched = 4;
+  double t_assign_s        = 5;
+  double t_upload_s        = 6;
+  double t_peer_fetch_s    = 7;
+  double t_run_s           = 8;
+  double t_download_s      = 9;
+  double t_total_s         = 10;
+  int32  input_count       = 11;
+  int32  missing_count     = 12;
+  int32  peer_fetched_count = 13;
+  int64  bytes_downloaded  = 14;
+  string attempt_id = 15;
+  // Compact job inputs observability.
+  int32  schema                = 16;
+  int64  manifest_bytes        = 17;
+  int64  setup_bytes           = 18;
+  int32  expanded_inputs       = 19;
+  int32  closure_rounds        = 20;
+  int32  closure_fetched       = 21;
+  int64  closure_fetched_bytes = 22;
+  double t_precheck_s          = 23;
+  double t_locate_s            = 24;
+  // Every command try that workers returned for this job, in order, over
+  // all of the stub's tries, including tries that ended in an executor
+  // failure. Metrics does not sum them.
+  repeated ExecutionTry tries  = 25;
+}
+message ReportResp   { bool ok = 1; }
+
+// One execution of a job's command by a worker. A worker that retries a
+// command alone after an OOM kill returns two tries.
+message ExecutionTry {
+  int32  worker_id    = 1;
+  int32  exit_code    = 2;  // as RunResp.exit_code for this execution
+  int32  signal       = 3;
+  double t_compute_s  = 4;
+  // Peak RSS from wait statistics, which can include a reaped child,
+  // with the same meaning as RunResp.peak_rss_bytes.
+  int64  peak_rss_bytes = 5;
+  // The try ran in its own cgroup v2. Only then are memory_peak_bytes and
+  // oom_kills the try's own: the launcher and every child.
+  bool   own_cgroup        = 6;
+  int64  memory_peak_bytes = 7;  // memory.peak; zero when unavailable
+  int64  oom_kills         = 8;  // oom_kill of the try cgroup's memory.events
+  // The worker attributed the exit to an OOM kill (and may retry alone).
+  bool   oom_killed        = 9;
+  // The try ran alone on the host, after an OOM kill of the previous try.
+  bool   exclusive         = 10;
+  // Smallest memory.max over the try's cgroup and its ancestors (or the
+  // worker's cgroup without own_cgroup). Zero means no cgroup limit.
+  int64  memory_limit_bytes = 11;
+  bool   executor_failed = 12; // no valid compiler outcome
+}
+
+message StatusReq    {}
+message StatusResp {
+  repeated WorkerStatus workers = 1;
+  int32 jobs_reported           = 2;
+  double uptime_s               = 3;
+}
+message WorkerStatus {
+  int32 id           = 1;
+  string grpc_addr   = 2;
+  string blob_addr   = 3;
+  // capacity and in_use track the worker's job slots and current load.
+  int32 capacity     = 4;
+  int32 in_use       = 5;
+  int32 jobs_done    = 6;
+  string attempt_id = 7;
+  string participant_id = 8;
+  // The registered memory of the worker's jobs and the sum of the memory
+  // estimates of its outstanding assignments. Zero limit: unknown.
+  int64 memory_limit_bytes = 9;
+  int64 memory_reserved_bytes = 10;
+}
+
+message MetricsReq    {}
+message MetricsTotals {
+  int32  jobs                = 1;
+  int64  bytes_uploaded      = 2;
+  int64  bytes_peer_fetched  = 3;
+  int64  bytes_downloaded    = 4;
+  double t_assign_s          = 5;
+  double t_upload_s          = 6;
+  double t_peer_fetch_s      = 7;
+  double t_run_s             = 8;
+  double t_download_s        = 9;
+  double t_total_s           = 10;
+  int32  input_count         = 11;
+  int32  missing_count       = 12;
+  int32  peer_fetched_count  = 13;
+}
+message MetricsResp {
+  MetricsTotals totals                              = 1;
+  map<string, MetricsTotals> by_worker              = 2;
+  map<string, WorkerMetricsSnapshot> worker_metrics = 3;
+  double uptime_s                                   = 4;
+  AffinityStats affinity                            = 5;
+}
+
+// AffinityStats reports the cost of the coord's worker-chooser. A chooser
+// that ignores input_paths leaves these counters at zero.
+message AffinityStats {
+  string chooser_name        = 1;  // "overlap"
+  int64  calls               = 2;  // total chooser invocations
+  int64  total_ns            = 3;  // cumulative nanoseconds inside the chooser
+  int64  max_ns              = 4;  // worst-case single call
+  int64  hinted_calls        = 5;  // calls where input_paths was non-empty
+}
+
+// WorkerService
+
+service WorkerService {
+  rpc Healthz   (HealthzReq)   returns (HealthzResp);
+  rpc GetMetrics (GetMetricsReq) returns (WorkerMetricsSnapshot);
+  rpc Precheck  (PrecheckReq)  returns (PrecheckResp);
+  rpc PeerFetch (PeerFetchReq) returns (PeerFetchResp);
+  rpc Run       (RunReq)       returns (RunResp);
+  // Sent only after the head has committed this successful result.
+  rpc AcceptOutputs (AcceptOutputsReq) returns (AcceptOutputsResp);
+}
+
+message HealthzReq  {}
+message HealthzResp { string status = 1; }
+
+message GetMetricsReq {}
+message WorkerMetricsSnapshot {
+  int64  bytes_uploaded_in      = 1;
+  int64  bytes_outputs_out      = 2;
+  int64  bytes_artifacts_out    = 3;
+  int64  bytes_peer_fetched_in  = 4;
+  int32  jobs_run               = 5;
+  int32  artifacts_served       = 6;
+  double t_compute_s            = 7;
+  double uptime_s               = 8;
+  // Parsed closure nodes held in memory and their interned size.
+  int64  closure_cache_nodes    = 9;
+  int64  closure_cache_bytes    = 10;
+}
+
+message PrecheckReq  {
+  HeadRoots head_roots = 1;
+  repeated string paths = 2;
+  // Schema 2: the job's closure node (head path) and the SHA-256 of its
+  // bytes. The worker verifies the node, expands it from its own disk and
+  // reports missing inputs and artifacts in `packed_missing`.
+  string closure        = 3;
+  string closure_digest = 4;
+  // Version 3 requires verified, prefix-coded inventories. Cursor indexes
+  // stable candidate paths, never the changing set of missing paths.
+  uint32 inventory_version = 5;
+  uint64 cursor = 6;
+  uint32 artifact_policy = 7; // same policy as the subsequent Run manifest
+  uint32 json_transport_version = 8;
+}
+message PrecheckResp {
+  repeated string missing = 1;
+  // Schema 2: head paths of nodes the worker does not hold yet. The stub
+  // materializes them and prechecks again until none remain.
+  repeated string unknown_closures = 2;
+  // Schema 2: the number of paths in the closure expansion (observability).
+  int32 expanded_count = 3;
+  uint32 inventory_version = 4;
+  bytes packed_missing = 5;
+  uint64 next_cursor = 6;
+  bool more = 7;
+  uint32 artifact_policy = 8; // echoed capability
+  uint32 json_transport_version = 9;
+  uint32 input_cache_version = 10; // 1 supports verified persistent input reuse
+  // Indexes in this missing page with possible workspace copies. Inventory
+  // version 3. A persistent store still needs all eligible identities.
+  repeated uint32 verify_indices = 11;
+}
+
+message PeerFetchItem {
+  string head_path = 1;
+  string peer_blob_url = 2;  // points at peer's /artifact endpoint
+  string sha256 = 3; // optional authoritative digest of decoded input bytes
+  int64 size = 4;
+}
+message PeerFetchReq {
+  HeadRoots head_roots          = 1;
+  repeated PeerFetchItem items  = 2;
+}
+message PeerFetchFailure { string path = 1; string error = 2; }
+message PeerFetchResp {
+  int32 fetched                       = 1;
+  repeated PeerFetchFailure failed    = 2;
+  int64 bytes                         = 3;
+}
+
+message RunReq  {
+  Manifest manifest = 1;
+  // AssignResp.memory_estimate_bytes of the assignment. A worker with a
+  // host slots directory reserves it among the jobs of every build on the
+  // host before the job starts. Zero: no estimate.
+  int64 memory_estimate_bytes = 2;
+}
+message RunResp {
+  int32  exit_code         = 1;
+  bytes  stdout            = 2;
+  bytes  stderr            = 3;
+  repeated string outputs  = 4;  // head-side paths the worker actually produced
+  double t_compute_s       = 5;
+  // A received process signal is an observed outcome, not an RPC failure.
+  // exit_code is 128+signal; no outputs are published for this outcome.
+  int32 signal = 6;
+  bool core_dumped = 7; // wait-status flag, not a guarantee of a retained file
+  int64 peak_rss_bytes = 8;
+  // Runner failure, such as missing outputs or diagnostic overflow. The
+  // bounded diagnostics remain available but this is not a compiler result.
+  string executor_error = 9;
+  bool stdout_truncated = 10;
+  bool stderr_truncated = 11;
+  // Each execution of the command for this request, in order, also when
+  // executor_error is set. The last one supplied the result.
+  repeated ExecutionTry tries = 12;
+  // Worker-issued, attempt-local handle for this exact set of outputs.
+  string output_ticket = 13;
+}
+
+
+message AcceptOutputsReq {
+  string attempt_id = 1;
+  string output_ticket = 2;
+}
+message AcceptOutputsResp {}

@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "projects": {
+    "rh": {
+      "package_dir": ".",
+      "prepare": "locked",
+      "repository": "https://github.com/leanprover-community/riemann-hypothesis",
+      "cache": {
+        "revision_maps": true,
+        "platform_independent": true
+      },
+      "build": {
+        "frontend": "default",
+        "deadline_seconds": 7200,
+        "remote_workers": 2,
+        "worker_slots": 0,
+        "runtime_logs": "failures"
+      }
+    },
+    "tauceti": {
+      "package_dir": ".",
+      "prepare": "locked",
+      "repository": "https://github.com/TauCetiProject/TauCeti",
+      "cache": {
+        "revision_maps": true,
+        "platform_independent": true
+      },
+      "build": {
+        "deadline_seconds": 7200,
+        "remote_workers": 2,
+        "worker_slots": 0,
+        "runtime_logs": "failures"
+      }
+    }
+  },
+  "access": {
+    "principals": {
+      "ci": {
+        "projects": [
+          "rh",
+          "tauceti"
+        ],
+        "priority": 1,
+        "patches": false
+      }
+    },
+    "github_oidc": {
+      "audience": "https://cuenca.example.org",
+      "projects": {
+        "rh": {
+          "principal": "ci",
+          "repository": "example-org/cuenca-ci",
+          "repository_id": "100000001",
+          "repository_owner_id": "100000002",
+          "ref": "refs/heads/main",
+          "workflow_ref": "example-org/cuenca-ci/.github/workflows/cuenca.yml@refs/heads/main",
+          "job_workflow_ref": "example-org/cuenca-ci/.github/workflows/cuenca-build.yml@0123456789abcdef0123456789abcdef01234567",
+          "revision_mode": "requested_commit"
+        }
+      }
+    },
+    "github_login": {
+      "client_id": "REPLACE_WITH_GITHUB_APP_CLIENT_ID",
+      "principal": "ci",
+      "session_seconds": 43200,
+      "users": {
+        "583231": {
+          "projects": [
+            "rh",
+            "tauceti"
+          ],
+          "dashboard": true
+        }
+      },
+      "browser": {
+        "callback_url": "https://dashboard.example.org/auth/callback"
+      }
+    },
+    "observer": {
+      "projects": [
+        "rh",
+        "tauceti"
+      ]
+    }
+  }
+}

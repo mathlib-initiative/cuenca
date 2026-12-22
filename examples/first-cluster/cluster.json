@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "name": "first",
+  "operator_cidrs": [
+    "REPLACE_WITH_OPERATOR_CIDR"
+  ],
+  "execution": {
+    "min_free_bytes": 10737418240
+  },
+  "nodes": {
+    "control": {
+      "role": "control",
+      "instance_id": "REPLACE_WITH_CONTROL_UUID",
+      "public_ipv4": "REPLACE_WITH_CONTROL_IP",
+      "overlay_ipv4": "10.79.0.10",
+      "ssh_host_key": "REPLACE_WITH_VERIFIED_SSH_ED25519_HOST_KEY",
+      "ssh_port": 22
+    },
+    "head-1": {
+      "role": "worker",
+      "instance_id": "REPLACE_WITH_WORKER_UUID",
+      "public_ipv4": "REPLACE_WITH_WORKER_IP",
+      "overlay_ipv4": "10.79.0.20",
+      "ssh_host_key": "REPLACE_WITH_VERIFIED_SSH_ED25519_HOST_KEY",
+      "ssh_port": 22,
+      "cpus": 4,
+      "memory_mb": 12000,
+      "slots": 4,
+      "data_gib": 64,
+      "max_workers": 1,
+      "max_running_attempts": 1,
+      "attempt_head_worker_slots": 4,
+      "preparation": {
+        "max_preparations": 1
+      }
+    }
+  }
+}

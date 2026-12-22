@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+# PYTHON selects the interpreter with the test dependencies, for example a virtual environment.
+"${PYTHON:-python3}" -m unittest discover -s tests -v
+"${PYTHON:-python3}" -m compileall -q host runtime scripts tests
+shellcheck scripts/check tests/check-host

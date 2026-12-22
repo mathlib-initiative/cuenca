@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for signed Cuenca peer updates
+
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=10s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

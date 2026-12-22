@@ -1,0 +1,15 @@
+.venv/
+.local/
+.cloudflare/
+build/
+dist/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.terraform/
+*.tfstate*
+*.tfplan
+*.tfvars
+!*.example.tfvars
+.env
+node_modules/

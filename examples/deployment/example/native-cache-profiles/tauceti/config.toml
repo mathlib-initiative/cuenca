@@ -1,0 +1,5 @@
+[[cache.service]]
+name = "cuenca"
+kind = "s3"
+artifactEndpoint = "http://10.79.0.10:8096/artifacts"
+revisionEndpoint = "http://10.79.0.10:8096/revisions"

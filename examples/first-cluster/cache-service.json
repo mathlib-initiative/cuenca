@@ -1,0 +1,20 @@
+{
+  "listen": "10.79.0.10:8096",
+  "allow_cidr": "10.79.0.0/24",
+  "projects": {
+    "parity": {
+      "scope": "REPLACE_WITH_OWNER/REPLACE_WITH_REPO",
+      "revision_maps": true,
+      "platform_independent": true,
+      "store": "private"
+    }
+  },
+  "stores": {
+    "private": {
+      "endpoint": "REPLACE_WITH_STORAGE_ENDPOINT",
+      "bucket": "REPLACE_WITH_PRIVATE_BUCKET",
+      "credentials_file": "/config/credentials.json"
+    }
+  },
+  "build_records_store": "private"
+}

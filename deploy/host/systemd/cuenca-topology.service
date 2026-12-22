@@ -1,0 +1,15 @@
+[Unit]
+Description=Reconcile signed Cuenca peer configuration
+ConditionPathExists=/etc/cuenca/topology-pin.json
+After=wg-quick@cuenca.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/cuenca/deployment/host/topology.py
+UMask=0077
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/cuenca /etc/wireguard
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_READ_SEARCH

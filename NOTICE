@@ -1,0 +1,7 @@
+Cuenca
+Copyright 2026 The Mathlib Initiative
+
+Cuenca combines the runtime and deployment sources identified in SOURCE-ORIGINS.
+The Lean compiler and Lake toolchain retain their upstream licenses in the
+distributed toolchain.
+Dependencies retain their respective licenses.

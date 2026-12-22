@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Capture a git-recipe-v2 source recipe with the release runtime's source preparer."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument('--release', type=Path, required=True)
+p.add_argument('--directory', type=Path, required=True)
+p.add_argument('--source-root', type=Path, action='append', default=[], help='additional source tree needed by a local path dependency')
+p.add_argument('--output', type=Path, required=True)
+p.add_argument('--source-format', choices=['git-recipe-v2'], default='git-recipe-v2')
+a = p.parse_args()
+release = json.loads((a.release / 'release.json').read_text())
+root = a.directory.resolve()
+mounts = sorted(set([root] + [path.resolve() for path in a.source_root]))
+cmd = ['docker', 'run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL',
+       '--security-opt', 'no-new-privileges', '--user', f'{os.getuid()}:{os.getgid()}',
+       '--tmpfs', '/tmp:rw,size=256m,mode=1777']
+for path in mounts:
+    if not path.is_dir() or ',' in str(path): p.error('source roots must be existing directories without commas')
+    cmd += ['--mount', f'type=bind,src={path},dst={path},readonly']
+a.output.parent.mkdir(parents=True, exist_ok=True)
+output = a.output.resolve()
+if output.exists() or ',' in str(output.parent):
+    p.error('use a new output file outside the source roots, without commas')
+if any(output.is_relative_to(path) for path in mounts):
+    p.error('recipe output must be outside the captured source roots')
+cmd += ['--mount', f'type=bind,src={output.parent},dst=/capture', release['image'],
+        'cuenca-prep', 'capture', '--format', 'git-recipe-v2', '--source', str(root),
+        '--output', '/capture/' + output.name]
+subprocess.run(cmd, check=True)
+output.chmod(0o600)
+with a.output.open('rb') as stream:
+    print(hashlib.file_digest(stream, 'sha256').hexdigest(), a.output)

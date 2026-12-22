@@ -1,0 +1,16 @@
+[Unit]
+Description=Cuenca data filesystem: keep unallocated space
+# Btrfs metadata, and the seal of a workspace template, need space that no
+# chunk holds. The run balances partly used data chunks only until the
+# unallocated space reaches the reserve (deployment/host/data_balance.py). It
+# works on the mounted filesystem while builds run, and it changes no file.
+Requires=cuenca-data.service
+After=cuenca-data.service
+ConditionPathIsMountPoint=/var/lib/cuenca
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/cuenca/deployment/host/data_balance.py
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3600

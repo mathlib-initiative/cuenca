@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "projects": {
+    "rh": {
+      "package_dir": ".",
+      "prepare": "locked",
+      "repository": "https://github.com/leanprover-community/riemann-hypothesis",
+      "cache": {
+        "revision_maps": true,
+        "platform_independent": true
+      },
+      "build": {
+        "frontend": "default",
+        "deadline_seconds": 7200,
+        "remote_workers": 2,
+        "worker_slots": 0,
+        "runtime_logs": "failures"
+      }
+    },
+    "tauceti": {
+      "package_dir": ".",
+      "prepare": "locked",
+      "repository": "https://github.com/TauCetiProject/TauCeti",
+      "cache": {
+        "revision_maps": true,
+        "platform_independent": true
+      },
+      "build": {
+        "deadline_seconds": 7200,
+        "remote_workers": 2,
+        "worker_slots": 0,
+        "runtime_logs": "failures"
+      }
+    }
+  },
+  "access": {
+    "principals": {
+      "ci": {
+        "projects": [
+          "rh",
+          "tauceti"
+        ],
+        "priority": 1,
+        "patches": false
+      }
+    },
+    "observer": {
+      "projects": [
+        "rh",
+        "tauceti"
+      ]
+    }
+  }
+}

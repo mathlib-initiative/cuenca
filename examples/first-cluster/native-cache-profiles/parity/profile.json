@@ -1,0 +1,7 @@
+{
+  "config": "config.toml",
+  "config_sha256": "e75d11d1eb87c3965fccee8fbeb1d9177f2d416ff523423c1cd43de426f9dff9",
+  "scope": "REPLACE_WITH_OWNER/REPLACE_WITH_REPO",
+  "mappings": [],
+  "mathlib_cache_directory": "/state/artifact-cache/mathlib-parity"
+}

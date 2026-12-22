@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "projects": {
+    "parity": {
+      "package_dir": ".",
+      "prepare": "locked",
+      "repository": "https://github.com/REPLACE_WITH_OWNER/REPLACE_WITH_REPO",
+      "cache": {
+        "revision_maps": true,
+        "platform_independent": true
+      },
+      "build": {
+        "frontend": "default",
+        "deadline_seconds": 7200,
+        "remote_workers": 0,
+        "worker_slots": 0,
+        "runtime_logs": "failures"
+      }
+    }
+  },
+  "access": {
+    "principals": {
+      "ci": {
+        "projects": [
+          "parity"
+        ],
+        "priority": 1,
+        "patches": false
+      }
+    }
+  }
+}

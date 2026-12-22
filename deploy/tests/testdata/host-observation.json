@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "observed_at": "2026-11-26T12:00:00Z",
+  "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "max_slots": 16,
+  "max_workers": 8,
+  "head_worker_slots": 8,
+  "free_bytes": 123456789,
+  "total_bytes": 987654321,
+  "workers": [{"attempt": "build-1-a2", "slots": 8, "state": "running"}],
+  "attempts": [
+    {
+      "name": "build-1-a2",
+      "state": "running",
+      "progress": {
+        "observed_at": "2026-11-26T11:59:58Z",
+        "stale": false,
+        "head": {"workers": 1, "capacity": 8, "assigned": 3, "jobs_done": 120},
+        "workers": {"workers": 2, "capacity": 32, "assigned": 9, "jobs_done": 410}
+      }
+    }
+  ],
+  "host": {"cpus": 16, "load1": 3.5, "memory_total_bytes": 68719476736, "memory_available_bytes": 10737418240}
+}

@@ -1,0 +1,6 @@
+{
+  "reserve_bytes": 2147483648,
+  "request_retention_seconds": 604800,
+  "cache_publication_wait_seconds": 3600,
+  "max_unpublished_attempts": 1
+}

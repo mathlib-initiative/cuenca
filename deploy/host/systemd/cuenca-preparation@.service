@@ -1,0 +1,23 @@
+[Unit]
+Description=Cuenca source preparation %i
+Wants=network-online.target
+After=network-online.target docker.service cuenca-firewall.service
+Requires=docker.service cuenca-firewall.service
+# The preparation's record holds its result, so systemd keeps no failed unit.
+CollectMode=inactive-or-failed
+
+[Service]
+Type=simple
+# Root reads the project and the commit of the record and starts the fixed
+# capture container (host/preparations.py). The host service verifies the
+# result outside the container.
+ExecStart=/usr/bin/python3 -I /opt/cuenca/deployment/host/precheck.py preparation %i
+ExecStop=-/usr/bin/docker stop --time 20 cuenca-preparation-%i
+ExecStopPost=-/usr/bin/docker rm --force cuenca-preparation-%i
+Restart=no
+TimeoutStopSec=40
+# The capture stops itself at the host's expiry mark. This bound is for a
+# capture that does not. On a host that prepares sources, host/configure.py
+# replaces it with preparations.UNIT_RUNTIME_SECONDS.
+RuntimeMaxSec=35min
+UMask=0077

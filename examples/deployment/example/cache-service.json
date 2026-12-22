@@ -1,0 +1,32 @@
+{
+  "listen": "10.79.0.10:8096",
+  "allow_cidr": "10.79.0.0/24",
+  "projects": {
+    "rh": {
+      "scope": "leanprover-community/riemann-hypothesis",
+      "revision_maps": true,
+      "platform_independent": true,
+      "store": "public"
+    },
+    "tauceti": {
+      "scope": "TauCetiProject/TauCeti",
+      "revision_maps": true,
+      "platform_independent": true,
+      "store": "public"
+    }
+  },
+  "stores": {
+    "private": {
+      "endpoint": "https://REPLACE_WITH_R2_ACCOUNT_ID.r2.cloudflarestorage.com",
+      "bucket": "REPLACE_WITH_R2_BUCKET",
+      "credentials_file": "/config/credentials.json"
+    },
+    "public": {
+      "endpoint": "https://REPLACE_WITH_R2_ACCOUNT_ID.r2.cloudflarestorage.com",
+      "bucket": "REPLACE_WITH_PUBLIC_R2_BUCKET",
+      "credentials_file": "/config/credentials.json",
+      "public": true
+    }
+  },
+  "build_records_store": "private"
+}

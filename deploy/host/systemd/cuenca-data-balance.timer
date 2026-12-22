@@ -1,0 +1,12 @@
+[Unit]
+Description=Check the unallocated space of the Cuenca data filesystem every 10 minutes
+
+[Timer]
+# A run that finds the reserve exits after one read of the filesystem usage.
+# A short period returns unallocated space soon after a template removal.
+OnCalendar=*:0/10
+RandomizedDelaySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

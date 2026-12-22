@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+context=$(mktemp -d)
+trap 'rm -rf "$context"' EXIT
+cp -R host "$context/host"
+cp tests/host.Dockerfile "$context/Dockerfile"
+python3 - "$context/firewall.nft" "$context/host/systemd" <<'PY'
+import importlib.util
+from pathlib import Path
+import sys
+spec = importlib.util.spec_from_file_location("contracts", "tests/test_deployment.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+nodes = module.inventory()
+Path(sys.argv[1]).write_text(module.fleet.firewall(nodes['head'], nodes))
+# configure.py writes the native supervisor units; verify the same text.
+sys.path.insert(0, "host")
+import native_executor
+config = dict(image="sha256:" + "0" * 64, cpus=2, memory_mb=2048)
+for mode, name in (("host", "cuenca-host.service"), ("attempt", "cuenca-attempt@.service")):
+    Path(sys.argv[2], name).write_text(native_executor.unit(config, mode))
+PY
+docker build -t cuenca-host-contracts:local "$context"
+# The extra capability applies only to a disposable, disconnected network namespace.
+docker run --rm --network none --cap-add NET_ADMIN \
+  cuenca-host-contracts:local nft --check --file /tmp/firewall.nft

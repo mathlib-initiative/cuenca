@@ -1,0 +1,10 @@
+[Unit]
+Description=Start the units of accepted cuenca attempts
+After=docker.service
+# The path unit starts this service again while a start file is left.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/cuenca/deployment/host/attempts.py
+UMask=0077

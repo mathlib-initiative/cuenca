@@ -1,0 +1,5 @@
+name = "parity"
+defaultTargets = ["Parity"]
+
+[[lean_lib]]
+name = "Parity"

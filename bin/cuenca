@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; then
+  echo "cuenca: Python 3.12 or later is required as python3" >&2
+  exit 1
+fi
+# -P keeps the working directory off sys.path, and -s ignores user site
+# packages. Keep the installed release unchanged when the requested command
+# imports it.
+export PYTHONPATH="$root/python"
+exec python3 -B -P -s -m cuenca "$@"
