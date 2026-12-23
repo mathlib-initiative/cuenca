@@ -77,6 +77,8 @@ func (r *repositoryCache) mergeRevision(ctx context.Context, key string, accepte
 	existing, err := r.store.Head(ctx, key)
 	switch {
 	case errors.Is(err, objectstore.ErrNotFound):
+	case errors.Is(err, objectstore.ErrForbidden):
+		return "", fmt.Errorf("repository map lookup failed: %w. Check credentials and read access. On AWS S3, the publisher also needs s3:ListBucket to distinguish a missing map", err)
 	case err != nil:
 		return "", fmt.Errorf("repository map lookup failed: %w", err)
 	default:

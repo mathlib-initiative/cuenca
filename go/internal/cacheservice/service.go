@@ -153,7 +153,7 @@ func Open(config Config, identity tls.Certificate, log *slog.Logger) (*Service, 
 		if err != nil {
 			return nil, err
 		}
-		store, err := objectstore.New(objectstore.Config{Endpoint: destination.Endpoint, Bucket: destination.Bucket,
+		store, err := objectstore.New(objectstore.Config{Endpoint: destination.Endpoint, Region: destination.Region, Bucket: destination.Bucket,
 			AccessKey: credentials.AccessKey, SecretKey: credentials.SecretKey, Public: destination.Public})
 		if err != nil {
 			return nil, err

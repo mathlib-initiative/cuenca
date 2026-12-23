@@ -377,8 +377,10 @@ The cache service (`go/cmd/cuenca-cache`, `internal/cacheservice`) is one
 process with its own user, configuration and state. Its subcommands are
 `serve`, `once` and `check`. It holds the named stores' credentials, uses the
 AWS SDK for every signature and conditional request, and reads no build host
-file. It signs for the region `auto` with path-style addresses, which
-Cloudflare R2 accepts and AWS S3 refuses. It owns:
+file. Each store uses path-style addresses and its own signing `region`
+(default `auto`). Direct requests and presigned URLs use the same SDK client.
+The signing region does not affect the ledger identity or the upload
+destinations allowed on workers. The service owns these resources.
 
 - a ledger per project: the objects that it verified in the bucket, keyed by
   Lake hash, with SHA-256 and size. The ledger is bound to its endpoint, bucket

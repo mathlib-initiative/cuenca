@@ -8,7 +8,7 @@ which a host that prepares sources loads, and the root filesystem archive
 that bucket instead, and the manifest names them there. The manifest, the tools, the
 installer, the dashboard and the control archive stay on the release origin:
 only the operator machine and an owner's machine read them, and the manifest
-pins the archive by its SHA-256. Both buckets use the same endpoint and
+pins the archive by its SHA-256. Both buckets use the same endpoint, region and
 credentials.
 """
 import argparse
@@ -18,9 +18,13 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 import tarfile
 import urllib.request
 from urllib.parse import urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'deploy/host'))
+from storage_access import s3_client, signing_region
 
 VERSION = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\Z')
 SHA = re.compile(r'[a-f0-9]{64}\Z')
@@ -145,7 +149,11 @@ def put(s3, bucket, key, path, item):
     try:
         existing = s3.head_object(Bucket=bucket, Key=key)
     except ClientError as error:
-        if str(error.response['Error']['Code']) not in ('404', 'NoSuchKey', 'NotFound'):
+        code = str(error.response['Error']['Code'])
+        if code in ('403', 'Forbidden', 'AccessDenied'):
+            raise ValueError('release object lookup denied (HTTP 403). Check credentials and read access. On AWS S3, the publisher '
+                             'also needs s3:ListBucket to distinguish a missing object') from None
+        if code not in ('404', 'NoSuchKey', 'NotFound'):
             raise
     else:
         if existing['ContentLength'] != item['bytes'] or existing.get('Metadata', {}).get('sha256') != item['sha256']:
@@ -164,13 +172,22 @@ def put(s3, bucket, key, path, item):
         raise ValueError('artifact changed during publication')
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source', type=Path, default=Path(__file__).resolve().parents[1])
+def add_storage_arguments(parser):
     parser.add_argument('--endpoint', required=True)
+    parser.add_argument('--region', type=signing_region, default='auto', help='S3 signing region (default: auto)')
     parser.add_argument('--public-origin', required=True)
     parser.add_argument('--bucket', required=True)
     parser.add_argument('--credentials', required=True, type=Path)
+
+
+def release_client(args):
+    return s3_client(endpoint=https_origin(args.endpoint), region=args.region, **credentials(args.credentials))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source', type=Path, default=Path(__file__).resolve().parents[1])
+    add_storage_arguments(parser)
     parser.add_argument('--version', required=True)
     parser.add_argument('--runtime', required=True, type=Path)
     parser.add_argument('--tools', required=True, type=Path)
@@ -184,11 +201,8 @@ def main():
         parser.error('give both --archive-bucket and --archive-origin, or neither')
     if not VERSION.fullmatch(args.version) or args.version in ('.', '..'):
         parser.error('invalid release version')
-    endpoint, origin = https_origin(args.endpoint), https_origin(args.public_origin)
-    config = credentials(args.credentials)
-    import boto3
-    s3 = boto3.client('s3', endpoint_url=endpoint, region_name='auto',
-                      aws_access_key_id=config['access_key'], aws_secret_access_key=config['secret_key'])
+    origin = https_origin(args.public_origin)
+    s3 = release_client(args)
     archives = (args.archive_bucket, https_origin(args.archive_origin)) if args.archive_bucket else None
     item = publish(s3, args.bucket, origin, args.version, args.source, args.runtime,
                    args.tools, args.installer, args.dashboard, args.output, archives)

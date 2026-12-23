@@ -5,8 +5,8 @@ A cluster directory of the operator's deployment repository describes the
 cluster (deployment.py): the inventory (cluster.json) with node names, roles,
 installation UUIDs, addresses, pinned SSH host keys and capacity, and the
 service inputs beside it. The operator provisions the hosts. The installer
-connects to each one as root over SSH with its pinned Ed25519 host key and
-requires no provider credentials.
+pins each Ed25519 host key and uses SSH as root or a sudo account.
+It requires no provider credentials.
 
   cluster.py --deployment DIR release [--output RELEASE_DIR]
   cluster.py --deployment DIR check --release RELEASE_DIR [--offline]
@@ -47,6 +47,7 @@ import argparse
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import sys
@@ -71,7 +72,7 @@ EXECUTION_FIELDS = {"min_free_bytes"}
 # min_free_bytes), turn a feature on (a block, the private network), or default to the machine's
 # budget (attempt_memory_mb).
 CONTROL_REQUIRED_FIELDS = {"role", "instance_id", "public_ipv4", "overlay_ipv4", "ssh_host_key", "ssh_port"}
-CONTROL_OPTIONAL_FIELDS = {"private_ipv4", "private_network", "operator_cidrs"}
+CONTROL_OPTIONAL_FIELDS = {"ssh_user", "private_ipv4", "private_network", "operator_cidrs"}
 REQUIRED_NODE_FIELDS = CONTROL_REQUIRED_FIELDS | {"cpus", "memory_mb", "slots", "data_gib", "max_workers",
                                                   "max_running_attempts", "attempt_head_worker_slots"}
 OPTIONAL_NODE_FIELDS = CONTROL_OPTIONAL_FIELDS | {"attempt_memory_mb", "worker_input_cache",
@@ -115,6 +116,9 @@ def normalize(document):
             raise ValueError(f"{name}: " + "; ".join(filter(None, (
                 missing and "missing " + ", ".join(sorted(missing)),
                 unknown and "unknown " + ", ".join(sorted(unknown))))))
+        user = entry.get("ssh_user", "root")
+        if not isinstance(user, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.-]*", user):
+            raise ValueError(f"{name}: invalid ssh_user")
         if control:
             node = dict(execution, operator_cidrs=operators)
             node.update(entry)
@@ -195,8 +199,12 @@ class StaticCluster(Operations):
                    "-p", str(node["ssh_port"])]
         if self.identity:
             options = ["-i", self.identity, "-o", "IdentitiesOnly=yes"] + options
-        return cluster_install.run(["ssh", "-T", *options, "root@" + node["public_ipv4"],
-                                    shlex.join([str(a) for a in args])], **kwargs)
+        user = node.get("ssh_user", "root")
+        command = shlex.join([str(a) for a in args])
+        if user != "root":
+            # Expand the session tuple in the login shell before sudo filters the environment.
+            command = 'sudo -n -- env SSH_CONNECTION="$SSH_CONNECTION" ' + command
+        return cluster_install.run(["ssh", "-T", *options, user + "@" + node["public_ipv4"], command], **kwargs)
 
 
 def apply_mode(cluster, release_dir, full=False):

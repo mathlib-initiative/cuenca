@@ -8,6 +8,7 @@ package objectstore
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/md5"
 	"crypto/tls"
@@ -31,6 +32,8 @@ import (
 )
 
 var (
+	// ErrForbidden reports a denied request without exposing the signed URL.
+	ErrForbidden = errors.New("access denied (HTTP 403)")
 	// ErrNotFound: no object has the key.
 	ErrNotFound = errors.New("object not found")
 	// ErrPrecondition: a conditional request found another state (HTTP 412).
@@ -109,6 +112,7 @@ type Store interface {
 type Config struct {
 	// Endpoint is the HTTPS base URL of the S3 API, without a path.
 	Endpoint  string
+	Region    string // Signing region. Omission selects "auto".
 	Public    bool
 	Bucket    string
 	AccessKey string
@@ -118,6 +122,11 @@ type Config struct {
 }
 
 var bucketPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+
+var regionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// ValidRegion accepts an SDK signing region or the default (empty).
+func ValidRegion(region string) bool { return region == "" || regionPattern.MatchString(region) }
 
 // ValidEndpoint checks an HTTPS endpoint without user, path, query or fragment.
 func ValidEndpoint(raw string) error {
@@ -144,6 +153,9 @@ func New(c Config) (Store, error) {
 	if err := ValidEndpoint(c.Endpoint); err != nil {
 		return nil, err
 	}
+	if !ValidRegion(c.Region) {
+		return nil, fmt.Errorf("invalid object store region")
+	}
 	if !ValidBucket(c.Bucket) {
 		return nil, fmt.Errorf("invalid object store bucket")
 	}
@@ -155,10 +167,8 @@ func New(c Config) (Store, error) {
 		httpClient = newHTTPClient()
 	}
 	endpoint := strings.TrimSuffix(c.Endpoint, "/")
-	// Cloudflare R2 accepts the region "auto" and path-style addresses.
-	// AWS S3 refuses a signature for the region "auto".
 	client := s3.New(s3.Options{
-		Region:       "auto",
+		Region:       cmp.Or(c.Region, "auto"),
 		BaseEndpoint: aws.String(endpoint),
 		UsePathStyle: true,
 		Credentials:  credentials.NewStaticCredentialsProvider(c.AccessKey, c.SecretKey, ""),
@@ -263,6 +273,8 @@ func (s *s3Store) PresignGet(ctx context.Context, key string, ttl time.Duration)
 func classify(err error, operation string) error {
 	if response, ok := errors.AsType[*smithyhttp.ResponseError](err); ok {
 		switch response.HTTPStatusCode() {
+		case http.StatusForbidden:
+			return fmt.Errorf("object store %s: %w", operation, ErrForbidden)
 		case http.StatusNotFound:
 			return ErrNotFound
 		case http.StatusPreconditionFailed:

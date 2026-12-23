@@ -202,11 +202,11 @@ class Deployment:
                       "controller.json")
 
     def cache_service(self):
-        import publisher_config
+        import cache_service_config
         try:
-            service = publisher_config.validate_service(self.read("cache-service.json"))
+            service = cache_service_config.validate_service(self.read("cache-service.json"))
             projects = self.policy()['projects']
-            publisher_config.check_projects(service, projects)
+            cache_service_config.check_projects(service, projects)
             return service
         except ValueError as exc:
             raise ValueError("cache-service.json: " + str(exc)) from None

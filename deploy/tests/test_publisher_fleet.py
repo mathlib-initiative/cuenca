@@ -78,7 +78,7 @@ class CacheServiceFleetTests(unittest.TestCase):
 
     def test_stores_share_or_separate_credentials_without_copying_project_data(self):
         configured = service()
-        configured['stores']['public'] = dict(configured['stores']['private'], bucket='public-cache', public=True)
+        configured['stores']['public'] = dict(configured['stores']['private'], bucket='public-cache', public=True, region='eu-west-2')
         configured['stores']['other'] = dict(endpoint='https://objects.example.org', bucket='other-cache',
                                            credentials_file='/config/other-credentials.json')
         configured['projects']['rh']['store'] = 'public'

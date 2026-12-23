@@ -177,17 +177,17 @@ def remove(ops, name, release_dir, transfer_seconds=1800):
         raise ValueError("take %s out of the inventory first; remove names a configured machine that left it" % name)
     if name not in drained(ops.state):
         raise ValueError("drain %s and wait until it is empty before its removal" % name)
-    # The peer update ends with an observer refresh.
-    cluster_install.check_observer_secret(ops)
     names = [other for other in drained(ops.state) if other != name]
     machine = machine_view(status(ops), name)
-    # A machine that the controller no longer has left it in an earlier run; only the peers remain.
-    if machine is not None:
-        if not machine["draining"] or not machine["empty"]:
-            raise ValueError("the controller does not report %s as draining and empty" % name)
-        # The controller removes it first and checks again under its step lock.
-        if machine_view(reload(ops, names, [name]), name) is not None:
+    if machine is not None and not (machine["draining"] and machine["empty"]):
+        raise ValueError("the controller does not report %s as draining and empty" % name)
+
+    def drop_machine():
+        # On a retry the controller may already have removed the machine.
+        if machine is not None and machine_view(reload(ops, names, [name]), name) is not None:
             raise ValueError("the controller kept " + name)
-    result = cluster_install.reconcile(ops, release_dir, transfer_seconds, grow=True, allow_unavailable=True, removed=[name])
+
+    result = cluster_install.reconcile(ops, release_dir, transfer_seconds, grow=True, allow_unavailable=True,
+                                       removed=[name], before_install=drop_machine)
     save(ops.state / DRAINED, names)
     return dict(result, removed=[name])

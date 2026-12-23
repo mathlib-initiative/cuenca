@@ -12,7 +12,8 @@ and allow WireGuard between all three hosts. For the test bucket,
 allow the worker to reach TCP port 9000 and [install the certificate](test-bucket.md#trust-the-store-on-each-test-host).
 
 Add a node named `worker-1` to `first/cluster.json`
-with a new UUID, verified key, public address and unused overlay address.
+with a new UUID, verified key, reachable IPv4 address and unused overlay
+address. Set `ssh_user` if this host uses a sudo account.
 For example, a worker with 4 CPUs, 8 GiB of RAM and 56 GiB free on
 `/var/lib` can use these values.
 
@@ -171,19 +172,22 @@ From the directory with both files, verify the digest and copy the files
 to the control node. Use the SSH host key you verified for the first build.
 
 ```sh
-CONTROL_IP=$(jq -er '.nodes.control.public_ipv4' ~/my-deployment/first/cluster.json)
+inventory=~/my-deployment/first/cluster.json
+control=$(jq -er '.nodes.control | (.ssh_user // "root") + "@" + .public_ipv4' "$inventory")
+port=$(jq -er '.nodes.control.ssh_port' "$inventory")
 sha256sum -c dashboard.sha256
-scp -i "$CUENCA_SSH_IDENTITY" dashboard.pyz dashboard.sha256 \
-  "$CUENCA_SECRETS/observer-token" "root@$CONTROL_IP:/root/"
+scp -P "$port" -i "$CUENCA_SSH_IDENTITY" dashboard.pyz dashboard.sha256 \
+  "$CUENCA_SECRETS/observer-token" "$control:"
 ```
 
-Run these commands as root **on the control node**. They install a
+On the control node, start in the login account's home directory.
+For a sudo account, run `sudo bash` there to keep the working directory.
+Run the following commands as root. They install a
 loopback-only [dashboard service](https://github.com/mathlib-initiative/cuenca-dashboard/blob/main/docs/deployment.md#install-with-systemd).
 Generate the viewer password once. Store it in your password manager.
 
 ```sh
 set -e
-cd /root
 umask 077
 sha256sum -c dashboard.sha256
 install -d -m 0755 /etc/cuenca-dashboard
@@ -202,12 +206,14 @@ python3 -I dashboard.pyz install-systemd --archive dashboard.pyz \
   --sha256 "$(cut -d' ' -f1 dashboard.sha256)"
 ```
 
-On your workstation, use the verified SSH key and replace `CONTROL_IP`
-with the control node address. Keep this tunnel open.
+On your workstation, use the verified SSH key. Keep this tunnel open.
 
 ```sh
-ssh -N -o ExitOnForwardFailure=yes -i ~/.ssh/cuenca \
-  -L 127.0.0.1:8098:127.0.0.1:8098 root@CONTROL_IP
+inventory=~/my-deployment/first/cluster.json
+control=$(jq -er '.nodes.control | (.ssh_user // "root") + "@" + .public_ipv4' "$inventory")
+port=$(jq -er '.nodes.control.ssh_port' "$inventory")
+ssh -N -o ExitOnForwardFailure=yes -p "$port" -i ~/.ssh/cuenca \
+  -L 127.0.0.1:8098:127.0.0.1:8098 "$control"
 ```
 
 Open `http://127.0.0.1:8098`. Sign in as `viewer` with the viewer password.

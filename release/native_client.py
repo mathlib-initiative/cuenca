@@ -92,18 +92,15 @@ def read_build(directory):
 
 def publish(args):
     # Reuse the cluster release uploader's credential and immutable-object rules.
-    from publish import credentials, descriptor, https_origin, put, verify_public_metadata, VERSION
+    from publish import release_client, descriptor, https_origin, put, verify_public_metadata, VERSION
     if not VERSION.fullmatch(args.version) or args.version in ('.', '..'):
         raise ValueError('invalid client release version')
     builds = [read_build(directory) for directory in args.build]
     identities = {(metadata['source_revision'], metadata['toolchain']) for metadata, _ in builds}
     if len(identities) != 1 or len({m['platform'] for m, _ in builds}) != len(builds):
         raise ValueError('client builds must have one source revision and distinct platforms')
-    origin, endpoint = https_origin(args.public_origin), https_origin(args.endpoint)
-    credential = credentials(args.credentials)
-    import boto3
-    s3 = boto3.client('s3', endpoint_url=endpoint, region_name='auto',
-                      aws_access_key_id=credential['access_key'], aws_secret_access_key=credential['secret_key'])
+    origin = https_origin(args.public_origin)
+    s3 = release_client(args)
     prefix = 'releases/cuenca/client/'+args.version+'/'
     artifacts = {}
     for metadata, binary in builds:
@@ -133,10 +130,8 @@ def main():
     builder.add_argument('--output', type=Path, required=True)
     publisher = commands.add_parser('publish')
     publisher.add_argument('--build', action='append', type=Path, required=True)
-    publisher.add_argument('--endpoint', required=True)
-    publisher.add_argument('--public-origin', required=True)
-    publisher.add_argument('--bucket', required=True)
-    publisher.add_argument('--credentials', type=Path, required=True)
+    from publish import add_storage_arguments
+    add_storage_arguments(publisher)
     publisher.add_argument('--version', required=True)
     publisher.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()

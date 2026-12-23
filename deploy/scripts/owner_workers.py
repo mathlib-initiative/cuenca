@@ -680,12 +680,12 @@ def current_inputs(ops, release):
 
     They come from the cluster directory, whose service inputs must be the installed ones.
     """
-    import publisher_config
+    import cache_service_config
     from cluster_install import native_catalog, require_applied
     require_applied(ops)
     # Every host of a native cache cluster has a cache outbox.
     _, catalog = native_catalog(ops, ops.controller_policy(), release["toolchains"])
-    return bool(catalog), publisher_config.operator_policy(ops.cache_service())
+    return bool(catalog), cache_service_config.operator_policy(ops.cache_service())
 
 
 def export(ops, name, output, tools_manifest):

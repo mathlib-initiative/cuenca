@@ -377,7 +377,11 @@ def install(invitation, sha256, ssh_cidrs, ssh_port=22, full=False, *, local=LOC
     path = Path(host_config).parent / INVITATION
     record = dict(sha256=sha256, generation=invitation["generation"], peer_revision=invitation["peer_revision"])
     check_tools(invitation, tools_manifest)
-    ssh_sources(ssh_cidrs, ssh_port)
+    networks = ssh_sources(ssh_cidrs, ssh_port)
+    if os.environ.get("SSH_CONNECTION"):
+        prerequisites.check_ssh(os.environ["SSH_CONNECTION"], networks, ssh_port)
+    else:
+        print("No SSH session information. Verify the owner SSH sources and port before reconnecting.", file=sys.stderr)
     host, release = invitation["host"], invitation["release"]
     ops = Local(runner)
     print("Check and prepare this machine", flush=True)

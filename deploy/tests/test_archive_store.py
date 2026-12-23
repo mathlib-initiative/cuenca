@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -32,6 +33,16 @@ class ArchiveTests(unittest.TestCase):
         self.data=b'verified runtime fixture';self.source.write_bytes(self.data)
         self.release=dict(archive_sha256=hashlib.sha256(self.data).hexdigest(), archive_bytes=len(self.data))
         self.s3=Storage()
+
+    def test_storage_config_rejects_invalid_regions(self):
+        path = self.root.resolve() / 'store.json'
+        cfg = dict(endpoint='https://s3.example.org', bucket='private-cache', credentials_file='/config/key')
+        for invalid in ('', '/', 'a b', None):
+            path.write_text(json.dumps(dict(cfg, region=invalid)))
+            path.chmod(0o600)
+            with self.assertRaisesRegex(ValueError, 'region'):
+                a.load_config(path)
+
     def test_publish_readback_idempotency_and_restore(self):
         receipt=a.publish(self.s3,'private-bucket',self.release,self.source)
         self.assertTrue(receipt['verified']);self.assertEqual(self.s3.reads,1)

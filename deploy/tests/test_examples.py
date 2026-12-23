@@ -24,7 +24,7 @@ import deployment  # noqa: E402
 import intake_tunnel_install  # noqa: E402
 import launch  # noqa: E402
 import native_cache_config  # noqa: E402
-import publisher_config  # noqa: E402
+import cache_service_config  # noqa: E402
 import publisher_fleet  # noqa: E402
 import services  # noqa: E402
 from test_cluster import KEY, MANIFEST_URL, RELEASE, write_release  # noqa: E402
@@ -259,7 +259,7 @@ class ExampleTests(unittest.TestCase):
         self.assertEqual(staged["service"], native_cache_config.SERVICE)
 
     def test_cache_service_serves_the_profile_readers_and_installs_for_the_fleet(self):
-        service = publisher_config.validate_service(example("example/cache-service.json"))
+        service = cache_service_config.validate_service(example("example/cache-service.json"))
         # The read gateway listens on the control node's overlay address, where the heads' Lake reads
         # artifacts; installed profiles pin this reader configuration.
         self.assertEqual(service["listen"].split(":")[0], self.control_node["overlay_ipv4"])
@@ -277,7 +277,7 @@ class ExampleTests(unittest.TestCase):
         self.assertEqual(set(service["projects"]), set(cluster_install.native_projects(policy)))
         for name, entry in service["projects"].items():
             self.assertEqual("https://github.com/" + entry["scope"], policy["projects"][name]["repository"])
-        upload = publisher_config.operator_policy(service)
+        upload = cache_service_config.operator_policy(service)
         self.assertEqual(set(upload), {"version", "destinations"})
         config = publisher_fleet.inventory_config(service, self.inventory, self.control, self.release, self.certificates)
         self.assertEqual(config["controller"], dict(url="https://127.0.0.1:8095", certificate=self.certificates[self.control]["controller"]))

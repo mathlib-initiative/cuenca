@@ -192,7 +192,8 @@ class Hosts:
             self.installs.append((name, "control"))
             return subprocess.CompletedProcess(argv, 0, json.dumps(self.control_receipt))
         if argv[:2] == ["python3", "-c"] and "--check" in argv:
-            return subprocess.CompletedProcess(argv, 0, json.dumps(dict(missing_packages=[], ready=True, disk=DISK)))
+            disk = dict(path="/var/lib/cuenca-control", free_bytes=10 << 30, total_bytes=40 << 30) if name == "control" else DISK
+            return subprocess.CompletedProcess(argv, 0, json.dumps(dict(missing_packages=[], ready=True, disk=disk)))
         if argv[:2] == ["python3", "-c"] and argv[3:] == ["--remote", "inspect"]:
             # The cache service is not initialized: an apply leaves it pending.
             return subprocess.CompletedProcess(argv, 0, '{"config": null}')
@@ -428,6 +429,80 @@ class StaticClusterTests(unittest.TestCase):
                 self.write(value)
                 with self.assertRaisesRegex(ValueError, message):
                     self.cluster.inventory()
+
+    def test_private_endpoints_must_stay_outside_the_overlay(self):
+        spec = document()
+        for i, node in enumerate(spec["nodes"].values(), 1):
+            node["public_ipv4"] = f"10.50.0.{i}"
+        self.assertEqual(cluster.normalize(spec)["control"]["public_ipv4"], "10.50.0.1")
+        spec["nodes"]["control"]["public_ipv4"] = spec["nodes"]["head"]["overlay_ipv4"]
+        with self.assertRaisesRegex(ValueError, "overlay addresses overlap"):
+            cluster.normalize(spec)
+
+    def test_ssh_user_changes_only_the_login(self):
+        original = self.cluster.inventory()["head"]
+        spec = document()
+        for invalid in ("", "-V", "a@b", "admin; id", "root\n", 5):
+            spec["nodes"]["head"]["ssh_user"] = invalid
+            with self.assertRaisesRegex(ValueError, "ssh_user"):
+                cluster.normalize(spec)
+        spec["nodes"]["head"]["ssh_user"] = "admin"
+        self.write(spec)
+        operator = cluster.StaticCluster(self.deployment, self.root / "state")
+        node = operator.inventory()["head"]
+        self.assertEqual(cluster_install.host_config(node), cluster_install.host_config(original))
+        self.assertEqual(cluster_install.unchanged(node), cluster_install.unchanged(original))
+        with patch.object(cluster_install, "run") as run:
+            operator.ssh(node, ["printf", "%s", "$(false)"], input=b"stream")
+        argv = run.call_args.args[0]
+        self.assertIn("StrictHostKeyChecking=yes", argv)
+        self.assertEqual(argv[-2], "admin@198.51.100.10")
+        self.assertTrue(argv[-1].startswith("sudo -n -- "))
+        self.assertTrue(argv[-1].endswith("printf %s '$(false)'"))
+        self.assertEqual(run.call_args.kwargs["input"], b"stream")
+        # Simulate sudo clearing the environment before executing the command.
+        with patch.object(cluster_install, "run") as run:
+            operator.ssh(node, ["printenv", "SSH_CONNECTION"])
+        command = 'sudo() { shift 2; env -i "$@"; }\n' + run.call_args.args[0][-1]
+        connection = "10.1.0.4 33560 10.1.0.5 22"
+        self.assertEqual(subprocess.check_output(["sh", "-c", command], text=True,
+                                                env=dict(os.environ, SSH_CONNECTION=connection)).strip(), connection)
+        self.assertIn("198.51.100.10", cluster_install.describe(subprocess.CalledProcessError(1, argv)))
+
+    def test_missing_operator_crypto_stops_check_and_apply_before_ssh(self):
+        with patch.object(cluster_install.topology_sign, "openssl", side_effect=FileNotFoundError):
+            cluster_install.check(self.cluster, self.root / "release", remote=False)
+            with self.assertRaisesRegex(ValueError, "ML-DSA-87"):
+                cluster_install.check(self.cluster, self.root / "release")
+            with self.assertRaisesRegex(ValueError, "ML-DSA-87"):
+                self.apply()
+        self.assertFalse(self.hosts.calls)
+
+    def test_controller_reserve_applies_to_the_state_volume(self):
+        def small_volume(node, argv, **kwargs):
+            if node["role"] == "control" and "--check" in argv:
+                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(disk=dict(free_bytes=free, total_bytes=total))))
+            return self.hosts.ssh(node, argv, **kwargs)
+
+        self.cluster.ssh = small_volume
+        for free, total in [(1, 40 << 30), (5 << 30, 6 << 30)]:
+            with self.subTest(free=free, total=total), self.assertRaisesRegex(ValueError, "reserve_bytes"):
+                self.apply()
+        self.assertNotIn(("control", ["sh", "-c", cluster_install.STOP_CONTROLLER]), self.hosts.calls)
+        self.assertFalse(self.hosts.installs)
+
+    def test_recheck_prepared_head_before_stopping_intake(self):
+        self.apply()
+        self.hosts.calls.clear()
+        def reject(node, argv, **kwargs):
+            if node["public_ipv4"] == "198.51.100.10" and "--check" in argv:
+                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(
+                    docker_driver_status=[["driver-type", "io.containerd.snapshotter.v1"]])))
+            return self.hosts.ssh(node, argv, **kwargs)
+        self.cluster.ssh = reject
+        with self.assertRaisesRegex(ValueError, "classic Docker"):
+            self.apply(full=True)
+        self.assertNotIn(("control", ["sh", "-c", cluster_install.STOP_CONTROLLER]), self.hosts.calls)
 
     def test_ssh_uses_only_the_inventory_host_keys(self):
         nodes = self.cluster.inventory()
@@ -684,6 +759,36 @@ class StaticClusterTests(unittest.TestCase):
         build = self.hosts.payloads["build"]
         self.assertNotIn("worker-a", json.loads(build["peers.json"]))
 
+    def test_remove_works_below_the_controller_intake_reserve(self):
+        membership = self.control_cluster()
+        membership.drain(self.cluster, "worker-a")
+        value = self.control_document()
+        del value["nodes"]["worker-a"]
+        self.write(value)
+        ssh = self.cluster.ssh
+
+        def low_space(node, argv, **kwargs):
+            if node["role"] == "control" and "--check" in argv:
+                disk = dict(free_bytes=1 << 30, total_bytes=40 << 30)
+                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(disk=disk)))
+            return ssh(node, argv, **kwargs)
+
+        self.cluster.ssh = low_space
+        result = membership.remove(self.cluster, "worker-a", self.root / "release")
+        self.assertEqual(result["removed"], ["worker-a"])
+
+    def test_remove_keeps_the_drained_machine_when_readiness_fails(self):
+        membership = self.control_cluster()
+        membership.drain(self.cluster, "worker-a")
+        value = self.control_document()
+        del value["nodes"]["worker-a"]
+        self.write(value)
+        with patch.object(cluster_install, "check_hosts", side_effect=ValueError("SSH source")):
+            with self.assertRaisesRegex(ValueError, "SSH source"):
+                membership.remove(self.cluster, "worker-a", self.root / "release")
+        self.assertIn("worker-a", [m["name"] for m in self.view["machines"]])
+        self.assertIn("worker-a", membership.drained(self.cluster.state))
+
     def test_remove_runs_again_after_the_controller_dropped_the_machine(self):
         membership = self.control_cluster()
         membership.drain(self.cluster, "worker-a")
@@ -713,7 +818,7 @@ class StaticClusterTests(unittest.TestCase):
         self.assertFalse(any(argv[0] == "cloud-init" for _, argv in self.hosts.calls))
         program = (ROOT / "host/prerequisites.py").read_text()
         for name, node in self.cluster.inventory().items():
-            prepared = [argv for argv in self.hosts.commands(name) if argv[:3] == ["python3", "-c", program]]
+            prepared = [argv for argv in self.hosts.commands(name) if argv[:3] == ["python3", "-c", program] and "--check" not in argv]
             self.assertEqual(len(prepared), 1, name)
             self.assertEqual(prepared[0][prepared[0].index("--instance-id") + 1], node["instance_id"])
         head, control = self.hosts.payloads["head"], self.hosts.payloads["control"]
@@ -817,9 +922,9 @@ class StaticClusterTests(unittest.TestCase):
         self.assertEqual(sorted(self.hosts.installs), [("control", "control"), ("head", True), ("worker-d", False)])
         # Peer growth keeps the controller and its update pin running.
         self.assertNotIn(("control", ["sh", "-c", cluster_install.STOP_CONTROLLER]), self.hosts.calls)
-        # Only the new node passes the prerequisites and the idle check.
+        # Only the new node installs packages and passes the idle check.
         program = (ROOT / "host/prerequisites.py").read_text()
-        self.assertEqual([name for name, argv in self.hosts.calls if argv[:3] == ["python3", "-c", program]], ["worker-d"])
+        self.assertEqual([name for name, argv in self.hosts.calls if argv[:3] == ["python3", "-c", program] and "--check" not in argv], ["worker-d"])
         self.assertEqual(json.loads((self.cluster.state / "pending-peers.json").read_text()), ["external-c"])
         # The new worker reaches the absent external worker with its recorded key.
         self.assertIn("PublicKey = " + "E" * 43 + "=", self.hosts.payloads["worker-d"]["wireguard.conf"].decode())

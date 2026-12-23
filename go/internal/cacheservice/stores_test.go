@@ -2,12 +2,16 @@ package cacheservice
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mathlib-initiative/cuenca/go/internal/objectstore"
 	"github.com/mathlib-initiative/cuenca/go/internal/servicetls"
@@ -89,8 +93,11 @@ func TestStoreCutoverKeepsTheLedgerAndNeedsOnlyMapMetadata(t *testing.T) {
 	prior := mapOf(t, `["00000000000000a1","00000000000000a1.ltar"]`).Encode()
 	f.store.Set(revision, prior, nil)
 	f.store.Set("artifacts/owner/repo/00000000000000a1.art", f.hosts.head["00000000000000a1.ltar"], nil)
-	// Restart loads the local ledger without consulting the copied objects.
+	// Changing the signing region must reuse the local ledger without scanning objects.
 	f.service.Close()
+	destination := f.config.Stores["public"]
+	destination.Region = "eu-west-2"
+	f.config.Stores["public"] = destination
 	reopened, err := New(f.config, f.stores, f.controller, f.hosts, f.service.log)
 	if err != nil {
 		t.Fatal(err)
@@ -109,6 +116,9 @@ func TestStoreCutoverKeepsTheLedgerAndNeedsOnlyMapMetadata(t *testing.T) {
 	if len(f.acks("published")) != 1 {
 		t.Fatalf("restored map did not publish: %+v", f.controller.acks)
 	}
+	if f.store.Calls["upload"] != 2 {
+		t.Fatalf("expected only the two new artifacts after restart: %v", f.store.Calls)
+	}
 	// Changing config alone must never reuse the old ledger in another bucket.
 	changed := f.config.Stores["public"]
 	changed.Bucket = "different-bucket"
@@ -122,9 +132,61 @@ func TestStoreCutoverKeepsTheLedgerAndNeedsOnlyMapMetadata(t *testing.T) {
 	}
 }
 
+func TestOpenSignsForEachConfiguredStore(t *testing.T) {
+	f := newFixture(t, Project{Scope: "owner/repo"}, mapOf(t))
+	f.service.Close()
+	f.config.Projects["docs"] = Project{Store: "public", Scope: "owner/docs", RevisionMaps: true}
+
+	keys := filepath.Join(f.dir, "keys.json")
+	if err := os.WriteFile(keys, []byte(`{"access_key":"example-access","secret_key":"example-secret"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Supply the operator's JSON field names independently of StoreConfig's tags.
+	input := struct {
+		Config
+		Stores map[string]map[string]any `json:"stores"`
+	}{f.config, map[string]map[string]any{}}
+	for name, region := range map[string]string{"private": "eu-west-2", "public": "us-east-2"} {
+		store := f.config.Stores[name]
+		input.Stores[name] = map[string]any{"endpoint": store.Endpoint, "bucket": store.Bucket,
+			"credentials_file": keys, "public": store.Public, "region": region}
+	}
+	data, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(f.dir, "cache.json")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	config, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := Open(config, tls.Certificate{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	for project, region := range map[string]string{"rh": "eu-west-2", "docs": "us-east-2"} {
+		raw, err := service.repository(project).store.PresignGet(t.Context(), "test", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal("invalid presigned URL")
+		}
+		credential := u.Query().Get("X-Amz-Credential")
+		if !strings.HasPrefix(credential, "example-access/") || !strings.HasSuffix(credential, "/"+region+"/s3/aws4_request") {
+			t.Errorf("%s: expected a URL signed with the configured access key for %s", project, region)
+		}
+	}
+}
+
 func TestConfigRequiresProjectStoresAndPrivateBuildRecords(t *testing.T) {
 	f := newFixture(t, Project{Scope: "owner/repo"}, mapOf(t))
-	for _, name := range []string{"missing project store", "public without maps", "public records", "duplicate location", "aliased public location"} {
+	for _, name := range []string{"invalid region", "missing project store", "public without maps", "public records", "duplicate location", "aliased public location"} {
 		t.Run(name, func(t *testing.T) {
 			var c Config
 			data, _ := json.Marshal(f.config)
@@ -133,6 +195,10 @@ func TestConfigRequiresProjectStoresAndPrivateBuildRecords(t *testing.T) {
 			}
 			p := c.Projects["rh"]
 			switch name {
+			case "invalid region":
+				store := c.Stores[p.Store]
+				store.Region = "eu west"
+				c.Stores[p.Store] = store
 			case "missing project store":
 				p.Store = "absent"
 			case "public without maps":

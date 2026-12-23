@@ -100,6 +100,14 @@ def loaded(request, runner, remaining):
     return True
 
 
+def check_store(status):
+    if not isinstance(status, list) or any(not isinstance(row, list) or len(row) != 2 for row in status):
+        raise ValueError('Docker image store information is invalid')
+    if ['driver-type', 'io.containerd.snapshotter.v1'] in status:
+        raise ValueError('Cuenca requires the classic Docker image store; the host owner must select '
+                         'features.containerd-snapshotter=false and restart Docker before installation')
+
+
 def fetch(request, directory=Path('/var/tmp'), runner=subprocess.run, connection=http.client.HTTPSConnection):
     url = validate(request)
     actual = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
@@ -119,11 +127,7 @@ def fetch(request, directory=Path('/var/tmp'), runner=subprocess.run, connection
     status = json.loads(runner(['docker', 'info', '--format', '{{json .DriverStatus}}'],
                               check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               timeout=remaining()).stdout)
-    if not isinstance(status, list) or any(not isinstance(row, list) or len(row) != 2 for row in status):
-        raise ValueError('Docker image store information is invalid')
-    if ['driver-type', 'io.containerd.snapshotter.v1'] in status:
-        raise ValueError('Cuenca requires the classic Docker image store; the host owner must select '
-                         'features.containerd-snapshotter=false and restart Docker before installation')
+    check_store(status)
 
     receipt = dict(version=1, verified=True, image=request['image'], architecture=request['architecture'],
                    sha256=request['sha256'], bytes=request['bytes'])

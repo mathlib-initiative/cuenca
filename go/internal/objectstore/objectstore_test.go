@@ -87,6 +87,51 @@ func newFake(t *testing.T, public bool) (*fakeS3, Store) {
 	return fake, store
 }
 
+func TestSigningRegionForRequestsAndGrants(t *testing.T) {
+	t.Setenv("AWS_REGION", "ignored")
+	fake := &fakeS3{}
+	server := httptest.NewTLSServer(fake)
+	defer server.Close()
+	cfg := Config{Endpoint: server.URL, Bucket: "cache-bucket", AccessKey: "AKIDEXAMPLE", SecretKey: "secret", HTTPClient: server.Client()}
+	for _, tc := range []struct{ configured, want string }{{"", "auto"}, {"eu-west-2", "eu-west-2"}, {"us-east-2", "us-east-2"}} {
+		cfg.Region = tc.configured
+		store, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := "artifacts/owner/repo/0123456789abcdef.art"
+		if _, err := store.Head(t.Context(), key); !errors.Is(err, ErrNotFound) {
+			t.Fatal(err)
+		}
+		fake.mu.Lock()
+		auth := fake.requests[len(fake.requests)-1].Header.Get("Authorization")
+		fake.mu.Unlock()
+		scope := "/" + tc.want + "/s3/aws4_request"
+		if !strings.Contains(auth, scope) {
+			t.Errorf("HEAD did not sign for %s", tc.want)
+		}
+		read, err := store.PresignGet(t.Context(), key, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := Artifact{Bytes: 3, SHA256: strings.Repeat("a", 64), MD5Base64: "AAAAAAAAAAAAAAAAAAAAAA=="}
+		write, err := store.PresignPut(t.Context(), key, a, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for method, raw := range map[string]string{"GET": read, "PUT": write} {
+			u, err := url.Parse(raw)
+			if err != nil || !strings.HasSuffix(u.Query().Get("X-Amz-Credential"), scope) {
+				t.Errorf("presigned %s did not sign for %s", method, tc.want)
+			}
+		}
+	}
+	cfg.Region = "bad/region"
+	if _, err := New(cfg); err == nil {
+		t.Fatal("accepted malformed signing region")
+	}
+}
+
 func TestPresignedUploadSignsExactlyTheGrantHeaders(t *testing.T) {
 	_, store := newFake(t, false)
 	data := []byte("artifact bytes")

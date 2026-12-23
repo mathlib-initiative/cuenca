@@ -29,6 +29,14 @@ def openssl(*args):
     return subprocess.run(['openssl', *args], check=True, capture_output=True).stdout
 
 
+def check_support():
+    """Exercise the required algorithm without writing a deployment key."""
+    try:
+        openssl('genpkey', '-algorithm', 'ML-DSA-87')
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError('the operator needs OpenSSL 3.5 or later with ML-DSA-87 support') from error
+
+
 def sign(key, data):
     with tempfile.NamedTemporaryFile() as stream:
         stream.write(data)

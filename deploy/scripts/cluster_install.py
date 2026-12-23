@@ -139,7 +139,7 @@ def describe(error):
     if not isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
         return str(error) if isinstance(error, ValueError) else "%s: %s" % (type(error).__name__, error)
     argv = [str(a) for a in error.cmd] if isinstance(error.cmd, (list, tuple)) else [str(error.cmd)]
-    hosts = [a[len("root@"):] for a in argv if a.startswith("root@")]
+    hosts = [a.split("@", 1)[1] for a in argv if re.fullmatch(r"[\w.-]+@[0-9.]+", a)]
     name = "the command on " + hosts[0] if Path(argv[0]).name == "ssh" and hosts else Path(argv[0]).name
     if isinstance(error, subprocess.TimeoutExpired):
         return "%s did not end in %g seconds" % (name, error.timeout)
@@ -300,6 +300,8 @@ def validate_inventory(inventory):
         port = node.get("ssh_port", 22)
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError("invalid ssh_port: " + name)
+        if not isinstance(node["operator_cidrs"], list) or not node["operator_cidrs"]:
+            raise ValueError("operator_cidrs must list the operator's SSH source networks: " + name)
         for cidr in node["operator_cidrs"]:
             network = ipaddress.IPv4Network(cidr)
             if network.prefixlen < 24:
@@ -314,12 +316,15 @@ def validate_inventory(inventory):
         raise ValueError("duplicate address")
     if {address for _, address in private} & {n["overlay_ipv4"] for n in inventory.values()}:
         raise ValueError("private and overlay addresses overlap")
+    if {n["public_ipv4"] for n in inventory.values()} & {n["overlay_ipv4"] for n in inventory.values()}:
+        raise ValueError("public_ipv4 and overlay addresses overlap")
     return inventory
 
 
 def host_config(node, native_cache=False, native_outbox=False, publisher=False):
     """The host configuration (config.json) of one machine. It names no release: the update pin does (update_pin)."""
     config = dict(node, native_lake_cache=native_cache, native_cache_outbox=native_outbox)
+    config.pop("ssh_user", None)
     if publisher:
         config["native_cache_publisher"] = True
     return config
@@ -510,7 +515,7 @@ def service_inputs(ops, inventory, release):
 
     Gives the policy, the profile directory, the profiles by project and the hosts' upload policy.
     """
-    import publisher_config
+    import cache_service_config
     policy = ops.controller_policy()
     controller_inputs(policy, ops.controller_limits())
     update_pin(release)
@@ -518,7 +523,7 @@ def service_inputs(ops, inventory, release):
     for name in head_names(inventory):
         check_native_head(policy, inventory[name])
     service = ops.cache_service()
-    publisher_config.check_projects(service, sorted(catalog))
+    cache_service_config.check_projects(service, sorted(catalog))
     roots = set()
     for name, (_, profile) in catalog.items():
         project = policy["projects"][name]
@@ -533,7 +538,7 @@ def service_inputs(ops, inventory, release):
         for flag in ("revision_maps", "platform_independent"):
             if publication[flag] != project["cache"][flag]:
                 raise ValueError(f"{name}: cache service and policy disagree on {flag}")
-    return policy, source, catalog, publisher_config.operator_policy(service)
+    return policy, source, catalog, cache_service_config.operator_policy(service)
 
 
 def host_projects(policy):
@@ -890,9 +895,11 @@ def unchanged(node):
     """The part of a node that peer growth cannot change."""
     # Heads and the control node get new SSH rules directly. The topology updater
     # (host/topology.py) keeps the installed SSH policy of a worker-only machine.
-    if node and node["role"] == "worker" and not is_head(node) and not owner_managed(node):
-        return node
-    return {key: value for key, value in (node or {}).items() if key != "operator_cidrs"}
+    result = dict(node or {})
+    result.pop("ssh_user", None)
+    if node and (node["role"] == "control" or is_head(node) or owner_managed(node)):
+        result.pop("operator_cidrs", None)
+    return result
 
 
 def forget_departed(state, inventory):
@@ -948,7 +955,8 @@ def controller_document(ops, policy, service, release, issued=None):
     return mark_drained(controller, drained(ops.state))
 
 
-def reconcile(ops, release_dir, transfer_seconds=1800, grow=False, allow_unavailable=False, removed=()):
+def reconcile(ops, release_dir, transfer_seconds=1800, grow=False, allow_unavailable=False, removed=(), *,
+              before_install=None):
     """Install or update every node of the inventory with the pinned release and the cluster directory's inputs.
 
     The cluster directory must be committed (deployment.Deployment.revision) and pin the
@@ -986,6 +994,7 @@ def reconcile(ops, release_dir, transfer_seconds=1800, grow=False, allow_unavail
     policy, native_source, native_profiles, publisher_policy = service_inputs(ops, inventory, release)
     github_secret = ops.secrets.read(GITHUB_CLIENT_SECRET, 4096) if browser_login(policy) else None
     check_observer_secret(ops)
+    topology_sign.check_support()
     ops.prepare_access(inventory)
     inventory = ops.inventory()
 
@@ -1012,6 +1021,10 @@ def reconcile(ops, release_dir, transfer_seconds=1800, grow=False, allow_unavail
     store_credentials = publisher_fleet.store_credentials(ops)
     # Every host of a native cache cluster has a cache outbox: workers pack native artifacts remotely.
     native_outbox = bool(native_profiles)
+    # Check every host whose firewall we install before changing any machine.
+    # Existing worker-only machines receive signed peer updates independently.
+    targets = (managed - existing) | set(head_names(inventory)) | {control}
+    check_hosts(ops, inventory, targets, release, transfer_seconds, peers_only=existing)
     # Before any host changes: an owner-managed worker whose root part no longer matches the root
     # host files, settings or publisher policy leaves service (full) or stops the growth (additive).
     # A new runtime or toolchain set reaches it through the controller's update pin.
@@ -1020,7 +1033,9 @@ def reconcile(ops, release_dir, transfer_seconds=1800, grow=False, allow_unavail
     recorded_certificates = load_certificates(state)
     unavailable = set()
 
-    # Nodes that are not configured yet pass the common prerequisites first.
+    # Membership removal must follow readiness checks and precede peer changes.
+    if before_install is not None:
+        before_install()
     prepare_hosts(ops, inventory, sorted(managed - existing), release, transfer_seconds)
 
     def inspect(name):
@@ -1450,6 +1465,34 @@ def status(ops, skip=()):
     ops.ssh(control, ["python3", "-c", "TOLERATED=set(%r)\nCONTROLLER_URL=%r\n" % (sorted(optional), url) + CONTROLLER_PROBE])
 
 
+def check_hosts(ops, inventory, names, release, seconds, *, peers_only=()):
+    """Readiness checks also cover previously prepared machines on a full upgrade."""
+    pending = set(unprepared_hosts(ops, inventory, names))
+
+    def host(name):
+        node = inventory[name]
+        ops.wait_ready(node)
+        args = prerequisite_arguments(node, release, check_only=True)
+        # Only the first control bootstrap needs the system disk floor. A peer
+        # update installs no runtime or toolchains on an existing head.
+        if name in peers_only or (node["role"] == "control" and name not in pending):
+            args.append("--existing")
+        result = ops.ssh(node, ["python3", "-c", (ROOT / "host/prerequisites.py").read_text(), *args],
+                         capture_output=True, text=True, timeout=seconds)
+        report = json.loads(result.stdout)
+        if node["role"] == "control":
+            reserve = ops.controller_limits()["reserve_bytes"]
+            control_install.validate_reserve(reserve, report["disk"]["total_bytes"])
+            # A low reserve pauses intake. The operator can still retire a peer.
+            if name not in peers_only and report["disk"]["free_bytes"] < reserve:
+                raise ValueError("the control state volume has less free space than controller.json reserve_bytes")
+        if "docker_driver_status" in report:
+            runtime_fetch.check_store(report.pop("docker_driver_status"))
+        return dict(report, prepared=name not in pending)
+
+    return together(host, sorted(names))
+
+
 def check(ops, release_dir, remote=True, seconds=300):
     """Check the cluster directory against the release, then every host, without changing anything.
 
@@ -1478,15 +1521,6 @@ def check(ops, release_dir, remote=True, seconds=300):
         # Their owners check them with `cuenca worker`; the operator does not reach them.
         report["owner_managed"] = owner
     if remote:
-        pending = set(unprepared_hosts(ops, inventory, inventory))
-
-        def host(name):
-            # A prepared host runs the check too: it reports the free space of its disk (`disk`).
-            node = inventory[name]
-            ops.wait_ready(node)
-            result = ops.ssh(node, ["python3", "-c", (ROOT / "host/prerequisites.py").read_text(),
-                                    *prerequisite_arguments(node, release, check_only=True)],
-                             capture_output=True, text=True, timeout=seconds)
-            return dict(json.loads(result.stdout), prepared=name not in pending)
-        report["hosts"] = together(host, owner_workers.managed_names(inventory))
+        topology_sign.check_support()
+        report["hosts"] = check_hosts(ops, inventory, owner_workers.managed_names(inventory), release, seconds)
     return report

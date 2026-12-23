@@ -44,7 +44,7 @@ the compiler and pack processes. Lake configuration, dependency cache
 preparation and the worker's RPC handlers run on the machine as trusted
 operations.
 
-The machine needs a public IPv4 address that the other hosts reach, and UDP
+The machine needs an IPv4 address that the other hosts reach, and UDP
 port 51820 for WireGuard. Cuenca installs its own nftables table. Remove or
 adjust existing input rules that would reject this traffic: an accept rule in
 Cuenca's table does not override a drop in another table.
@@ -134,7 +134,7 @@ This section gives the operator's steps.
 1. Give the machine owner the URL and the SHA-256 of the manifest of the tools
    release. The owner installs the tools, runs `cuenca worker request`, and
    sends `request.json`. This file is public. It holds the name, the UUID, the
-   WireGuard public key, the certificate of the host service, the public IPv4
+   WireGuard public key, the certificate of the host service, the reachable IPv4
    address, the architecture and the capacity, and optionally the free-space
    reserve (`--min-free-bytes`) and the worker input cache. Without
    `--min-free-bytes`, the worker takes the cluster's `execution`

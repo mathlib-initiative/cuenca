@@ -45,7 +45,7 @@ class HostPrerequisiteTests(unittest.TestCase):
         self.installed = False
         self.driver = 'systemd'
 
-    def path_stat(self, path):
+    def path_stat(self, path, *, follow_symlinks=True):
         return SimpleNamespace(st_dev=self.devices.get(path, 1))
 
     def image_stat(self, path):
@@ -56,7 +56,7 @@ class HostPrerequisiteTests(unittest.TestCase):
 
     def disk_usage(self, path):
         free = self.free.get(path, 0) if isinstance(self.free, dict) else self.free
-        return SimpleNamespace(free=free)
+        return SimpleNamespace(free=free, total=128 * GIB)
 
     def command(self, args, **kwargs):
         if args[0] == 'dpkg-query':
@@ -67,6 +67,42 @@ class HostPrerequisiteTests(unittest.TestCase):
         if args[0] == 'docker':
             return subprocess.CompletedProcess(args, 0, self.driver + '\n')
         return subprocess.CompletedProcess(args, 0)
+
+    def test_peer_update_does_not_budget_another_software_installation(self):
+        self.devices[Path('/opt')] = 2
+        self.free = {Path('/opt'): 20 * GIB, Path('/var/lib'): 52 * GIB}
+        with self.assertRaisesRegex(ValueError, '/opt needs'):
+            worker.check(self.args)
+        self.args.existing = True
+        worker.check(self.args)
+
+    def test_head_does_not_start_docker_or_require_a_missing_cli(self):
+        self.args.head = True
+        def run(argv, **kwargs):
+            if argv[0] == 'systemctl':
+                return subprocess.CompletedProcess(argv, int(not active))
+            if argv[0] == 'docker':
+                return subprocess.CompletedProcess(argv, 0, '[["driver-type","io.containerd.snapshotter.v1"]]')
+            return self.command(argv, **kwargs)
+        self.run.side_effect = run
+        for active, cli in ((False, '/usr/bin/docker'), (True, None), (True, '/usr/bin/docker')):
+            self.run.reset_mock()
+            with self.subTest(active=active, cli=cli), patch.object(worker.shutil, 'which', return_value=cli):
+                result = worker.check(self.args)
+                self.assertEqual('docker_driver_status' in result, bool(active and cli))
+                self.assertEqual(any(c.args[0][0] == 'docker' for c in self.run.call_args_list), bool(active and cli))
+
+    def test_firewall_must_admit_a_new_connection_from_the_ssh_source(self):
+        self.args.ssh_cidr = ['10.0.1.0/24', '10.1.1.10/32']
+        self.args.ssh_port = 2222
+        for source in ('10.1.1.10', '10.0.1.3'):
+            with patch.dict(worker.os.environ, SSH_CONNECTION=f'{source} 49567 10.1.1.4 2222'):
+                worker.check(self.args)
+        self.run.reset_mock()
+        for connection in ('', '10.0.2.3 49567 10.1.1.4 2222', '10.0.1.3 49567 10.1.1.4 22'):
+            with patch.dict(worker.os.environ, SSH_CONNECTION=connection), self.assertRaisesRegex(ValueError, 'SSH'):
+                worker.bootstrap(self.args)
+        self.run.assert_not_called()
 
     def test_installs_only_the_prerequisites_and_enables_docker(self):
         worker.bootstrap(self.args)
@@ -262,12 +298,16 @@ class HostPrerequisiteTests(unittest.TestCase):
 
     def test_arguments_come_from_the_inventory_node(self):
         node = dict(instance_id=IDENTITY, cpus=4, memory_mb=4096, data_gib=20, min_free_bytes=5 * GIB)
+        node.update(ssh_host_key='fixture', ssh_port=2222, operator_cidrs=['192.0.2.3/32'], preparation={})
         argv = worker.arguments(node, 'amd64', check_only=True, toolchains=2)
         parsed = []
         with patch.object(worker, 'check', side_effect=lambda args: parsed.append(args) or {}), \
              redirect_stderr(io.StringIO()), patch('builtins.print'):
             worker.main(argv)
-        self.assertEqual(vars(parsed[0]) | {}, vars(self.args) | {'dedicated_host': True, 'check': True})
+        for field, value in vars(self.args).items():
+            self.assertEqual(getattr(parsed[0], field), value, field)
+        self.assertTrue(parsed[0].dedicated_host and parsed[0].check and parsed[0].head)
+        self.assertEqual((parsed[0].ssh_cidr, parsed[0].ssh_port), (node['operator_cidrs'], node['ssh_port']))
 
 
 class ControlPrerequisiteTests(unittest.TestCase):
@@ -282,7 +322,27 @@ class ControlPrerequisiteTests(unittest.TestCase):
         HostPrerequisiteTests.setUp(self)
         self.args = SimpleNamespace(role='control', instance_id=IDENTITY, architecture='amd64')
         self.free = 20 * GIB
+        self.mounted = self.enterContext(patch.object(worker.os.path, 'ismount', return_value=True))
         self.enterContext(patch.object(worker, 'CONTROL_RECEIPT', Path('/nonexistent/cuenca-control/install.json')))
+
+    def test_installed_control_only_needs_its_state_budget(self):
+        self.free = {Path('/var/lib'): 19 * GIB, worker.CONTROL_STATE: 10 * GIB}
+        with self.assertRaisesRegex(ValueError, '/var/lib needs'):
+            worker.check(self.args)
+        self.args.existing = True
+        self.assertEqual(worker.check(self.args)['disk']['free_bytes'], 10 * GIB)
+
+    def test_checks_the_state_device_and_requires_a_mount_or_test_marker(self):
+        self.free = {Path('/var/lib'): 100 * GIB, worker.CONTROL_STATE: GIB}
+        self.assertEqual(worker.check(self.args)['disk']['free_bytes'], GIB)
+        self.run.reset_mock()
+        self.mounted.return_value = False
+        with patch.object(Path, 'exists', return_value=False):
+            with self.assertRaisesRegex(ValueError, 'not a mount point'):
+                worker.bootstrap(self.args)
+        self.run.assert_not_called()
+        with patch.object(Path, 'exists', lambda p: p == worker.STATE_ON_ROOT_DISK):
+            self.assertEqual(worker.check(self.args)['disk']['free_gib'], 100)
 
     def test_installs_only_the_control_packages_and_no_docker(self):
         worker.bootstrap(self.args)
@@ -322,7 +382,7 @@ class ControlPrerequisiteTests(unittest.TestCase):
 
     def test_needs_no_image_archive_or_data_space(self):
         # The host profile needs 13 GiB more for the image and the archive.
-        self.free = {Path('/var/lib'): 20 * GIB}
+        self.free = {Path('/var/lib'): 20 * GIB, worker.CONTROL_STATE: 2 * GIB}
         worker.preflight(self.args)
         self.image = SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_uid=1000, st_size=1, st_blocks=0)
         worker.preflight(self.args)
@@ -352,9 +412,10 @@ class ControlPrerequisiteTests(unittest.TestCase):
         self.run.assert_not_called()
 
     def test_check_reports_missing_packages_without_installing(self):
-        self.assertEqual(worker.check(self.args), dict(ready=False, missing_packages=list(worker.CONTROL_PACKAGES)))
+        disk = dict(path='/var/lib/cuenca-control', free_gib=20, free_bytes=20 * GIB, total_bytes=128 * GIB)
+        self.assertEqual(worker.check(self.args), dict(ready=False, missing_packages=list(worker.CONTROL_PACKAGES), disk=disk))
         self.installed = True
-        self.assertEqual(worker.check(self.args), dict(ready=True, missing_packages=[]))
+        self.assertEqual(worker.check(self.args), dict(ready=True, missing_packages=[], disk=disk))
         self.assertFalse(any(call.args[0][0] in ('apt-get', 'docker', 'systemctl') for call in self.run.call_args_list))
 
     def test_arguments_come_from_the_inventory_node(self):

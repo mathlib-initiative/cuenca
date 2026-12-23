@@ -878,12 +878,22 @@ class OwnerWorkerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "tools release does not match"):
             self.export()
 
+    def test_failed_readiness_keeps_the_active_owner_registration(self):
+        self.enroll()
+        before = self.records()
+        files = dict(owner_workers.root_files(), **{"configure.py": "0" * 64})
+        with patch.object(owner_workers, "root_files", return_value=files), \
+                patch.object(cluster_install, "check_hosts", side_effect=ValueError("SSH source")):
+            with self.assertRaisesRegex(ValueError, "SSH source"):
+                self.apply(full=True)
+        self.assertEqual(self.records(), before)
+
     def test_a_changed_root_file_takes_the_owner_worker_out_of_service(self):
         self.enroll()
         # The files that only the build user or the control node runs are not in the key.
         files = owner_workers.root_files()
         self.assertFalse({"launch.py", "software.py", "toolchain_fetch.py", "runtime_fetch.py", "control_install.py",
-                          "systemd/control/cuenca-controller.service"} & set(files))
+                          "storage_access.py", "systemd/control/cuenca-controller.service"} & set(files))
         self.assertTrue({"configure.py", "precheck.py", "native_executor.py", "contracts.py"} <= set(files))
         self.assertIn("systemd/cuenca-attempts.service", files)
         with patch.object(owner_workers, "root_files", return_value=dict(files, **{"configure.py": "0" * 64})):
@@ -948,6 +958,19 @@ class OwnerWorkerTests(unittest.TestCase):
         self.assertNotIn("owner-x", self.records())
         self.assertEqual(self.approve(data_gib=10, min_free_bytes=GIB)["state"], "approved")
 
+    def test_a_region_change_keeps_the_owner_worker_in_service(self):
+        self.enroll()
+        before = self.records()["owner-x"]
+        service = copy.deepcopy(CACHE_SERVICE)
+        service["stores"]["private"]["region"] = "eu-west-2"
+        write_json(self.deployment / "cache-service.json", service)
+        self.apply(full=True)
+        after = self.records()["owner-x"]
+        self.assertEqual(after["state"], "active")
+        self.assertEqual(after["compatibility"], before["compatibility"])
+        self.assertEqual(after["invitation"], before["invitation"])
+        self.assertIn("owner-x", self.machines())
+
     def test_a_changed_publisher_destination_takes_the_worker_out_of_service(self):
         rosters = self.with_publisher()
         self.enroll()
@@ -999,6 +1022,7 @@ class OwnerInstallTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.enterContext(patch.dict(worker.os.environ, SSH_CONNECTION=""))
         self.local, self.key = self.root / "cuenca-worker", self.root / "wireguard/cuenca.key"
         self.host_config, self.deployment = self.root / "etc/cuenca/config.json", self.root / "deployment"
         self.staging = self.root / "staging"
@@ -1124,6 +1148,16 @@ class OwnerInstallTests(unittest.TestCase):
             worker.make_request(dict(name="owner-x", public_ipv4="203.0.113.60", cpus=8, memory_mb=16384, slots=6,
                                     data_gib=200), local=self.local, key=self.key, host_config=self.host_config,
                                runner=self.machine, architecture="amd64")
+
+    def test_owner_ssh_session_must_survive_the_firewall(self):
+        invitation, digest, _ = self.invitation()
+        with patch.dict(worker.os.environ, SSH_CONNECTION="10.0.1.5 34567 10.0.1.8 2222"):
+            with self.assertRaisesRegex(ValueError, "firewall would block"):
+                self.install(invitation, digest)
+        self.assertFalse(self.steps())
+        with patch.dict(worker.os.environ, SSH_CONNECTION="192.0.2.5 34567 10.0.1.8 2222"):
+            self.install(invitation, digest)
+        self.assertTrue(self.configured)
 
     def test_install_renders_structured_configuration_and_reports_the_invitation(self):
         invitation, digest, _ = self.invitation()

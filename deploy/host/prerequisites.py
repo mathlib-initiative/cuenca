@@ -13,6 +13,7 @@ CPUs, memory and free space on /var/lib.
 """
 
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -53,6 +54,8 @@ CONTROL_PACKAGES = ('ca-certificates', 'wireguard-tools', 'nftables', 'python3',
 CONTROL_CPUS = 2
 CONTROL_MEMORY_BYTES = 4 * GIB
 CONTROL_FREE_BYTES = 20 * GIB
+CONTROL_STATE = Path('/var/lib/cuenca-control')
+STATE_ON_ROOT_DISK = Path('/etc/cuenca-control/state-on-root-disk')
 # The ephemeral TCP ports of the build workers and the build coordinator: the Linux default range.
 # The firewall of a build machine accepts them from the overlay (cluster_install.firewall).
 WORKER_PORTS = (32768, 60999)
@@ -193,7 +196,22 @@ def check_control_identity(expected, config=None, receipt=None):
         raise ValueError('this host holds another Cuenca control installation; remove it or correct the inventory')
 
 
-def control_preflight(args):
+def check_state_mount(state, marker):
+    if not os.path.ismount(state) and not marker.exists():
+        raise ValueError(f'{state} is not a mount point; mount the state volume there (docs/operators/operations.md)')
+
+
+def check_ssh(connection, cidrs, port):
+    """Compare the connection seen by sshd with the proposed input rules."""
+    fields = connection.split()
+    if len(fields) != 4:
+        raise ValueError('cannot determine the SSH client address and server port from SSH_CONNECTION')
+    source, _, _, local_port = fields
+    if local_port != str(port) or not any(ipaddress.ip_address(source) in ipaddress.IPv4Network(c) for c in cidrs):
+        raise ValueError(f'the firewall would block SSH from {source} to port {local_port}; check SSH sources and port')
+
+
+def control_preflight(args, installing):
     check_system(args.architecture)
     if len(os.sched_getaffinity(0)) < CONTROL_CPUS:
         raise ValueError(f'a control node needs at least {CONTROL_CPUS} CPUs')
@@ -201,14 +219,20 @@ def control_preflight(args):
     if memory_bytes() < CONTROL_MEMORY_BYTES * 7 // 8:
         raise ValueError(f'a control node needs at least {CONTROL_MEMORY_BYTES // GIB} GiB of memory')
     check_control_identity(args.instance_id)
-    free = shutil.disk_usage(Path('/var/lib')).free
-    if free < CONTROL_FREE_BYTES:
+    check_state_mount(CONTROL_STATE, STATE_ON_ROOT_DISK)
+    free = shutil.disk_usage(CONTROL_STATE.parent).free
+    if installing and free < CONTROL_FREE_BYTES:
         raise ValueError(f'/var/lib needs {CONTROL_FREE_BYTES / GIB:.1f} GiB free for a control node, has {free / GIB:.1f} GiB')
+    path = CONTROL_STATE if CONTROL_STATE.exists() else CONTROL_STATE.parent
+    usage = shutil.disk_usage(path)
+    return dict(path=str(path), total_bytes=usage.total, free_bytes=usage.free, free_gib=round(usage.free / GIB, 1))
 
 
-def preflight(args):
+def preflight(args, *, installing=True):
+    if getattr(args, 'ssh_cidr', None):
+        check_ssh(os.environ.get('SSH_CONNECTION', ''), args.ssh_cidr, args.ssh_port)
     if getattr(args, 'role', 'host') == 'control':
-        return control_preflight(args)
+        return control_preflight(args, installing)
     check_system(args.architecture)
     available_cpus = len(os.sched_getaffinity(0))
     if not 1 <= args.cpus <= available_cpus:
@@ -226,7 +250,8 @@ def preflight(args):
     if low < WORKER_PORTS[0] or high > WORKER_PORTS[1]:
         raise ValueError(f'net.ipv4.ip_local_port_range must be within {WORKER_PORTS[0]}-{WORKER_PORTS[1]}, '
                          'the ports that the firewall opens to the overlay for the build workers')
-    return check_disk(data_bytes, toolchains=args.toolchains)
+    if installing:
+        return check_disk(data_bytes, toolchains=args.toolchains)
 
 
 def required_packages(args):
@@ -247,11 +272,17 @@ def missing_packages(required=None):
 
 def check(args):
     """Report readiness without installing or starting anything. A host also reports its disk (check_disk)."""
-    disk = preflight(args)
+    disk = preflight(args, installing=not getattr(args, 'existing', False))
     missing = missing_packages(required_packages(args))
     report = dict(ready=not missing, missing_packages=missing)
     if disk is not None:
         report["disk"] = disk
+    # Connecting to a socket-activated daemon would start it during a read-only check.
+    if (getattr(args, 'head', False) and shutil.which('docker')
+            and subprocess.run(['systemctl', 'is-active', '--quiet', 'docker.service']).returncode == 0):
+        status = subprocess.run(['docker', '--host', 'unix:///var/run/docker.sock', 'info', '--format',
+                                 '{{json .DriverStatus}}'], capture_output=True, text=True, check=True)
+        report["docker_driver_status"] = json.loads(status.stdout)
     return report
 
 
@@ -278,14 +309,21 @@ def bootstrap(args):
 
 def arguments(node, architecture, check_only=False, toolchains=1):
     """The command-line arguments of this program for one inventory node, with the count of pinned toolchains."""
+    options = ['--check'] if check_only else []
+    if 'ssh_host_key' in node:
+        options += ['--ssh-port', str(node.get('ssh_port', 22))]
+        for cidr in node['operator_cidrs']:
+            options += ['--ssh-cidr', cidr]
+    if check_only and 'preparation' in node:
+        options.append('--head')
     if node.get('role') == 'control':
         return (['--role', 'control', '--dedicated-host', '--instance-id', node['instance_id'], '--architecture', architecture]
-                + (['--check'] if check_only else []))
+                + options)
     return (['--dedicated-host', '--instance-id', node['instance_id'], '--architecture', architecture,
              '--cpus', str(node['cpus']), '--memory-mb', str(node['memory_mb']),
              '--data-gib', str(node.get('data_gib', 0)), '--min-free-bytes', str(node['min_free_bytes']),
              '--toolchains', str(toolchains)]
-            + (['--check'] if check_only else []))
+            + options)
 
 
 def main(argv=None):
@@ -303,6 +341,10 @@ def main(argv=None):
     parser.add_argument('--instance-id', required=True, help='installation identity from the inventory')
     parser.add_argument('--architecture', required=True, choices=sorted(set(MACHINES.values())),
                         help='architecture of the runtime release')
+    parser.add_argument('--ssh-cidr', action='append')
+    parser.add_argument('--ssh-port', type=int, default=22)
+    parser.add_argument('--head', action='store_true')
+    parser.add_argument('--existing', action='store_true', help='check without a new software installation')
     parser.add_argument('--cpus', required=host, type=int)
     parser.add_argument('--memory-mb', required=host, type=int)
     parser.add_argument('--data-gib', required=host, type=int)

@@ -13,12 +13,15 @@ and a dashboard after this first build.
   `v4.37.0-rc2`. The download commands below use Linux x86-64. Run them as
   the same user throughout. Set your Git identity.
 - Two [dedicated hosts](../docs/operators/install.md#prepare-the-hosts)
-  with Debian 13 x86-64. Use root SSH access with one key. Record each
+  with Debian 13 x86-64. Use one SSH key and either root or an account
+  with passwordless sudo. Record each
   host's Ed25519 public key through a trusted channel.
 - A private bucket for build records and cache data. Use an HTTPS [storage
   endpoint](../docs/operators/install.md#topology) that accepts path-style
-  requests signed for region `auto`. Give the cluster read and write access to
-  this bucket only. The operator and both hosts must trust its TLS certificate.
+  requests. Give the cluster read and write access to
+  this bucket only. On AWS S3, also grant `s3:ListBucket` on this bucket
+  so the publisher can detect missing revision maps. The operator, both hosts
+  and the build runtime must trust its TLS certificate.
   For an isolated test, see [temporary object storage](test-bucket.md).
 
 | Host | Example size | Disk requirement |
@@ -27,7 +30,8 @@ and a dashboard after this first build.
 | Head | 8 CPUs, 16 GiB RAM | At least 96 GiB free on the filesystem of `/var/lib`. |
 
 For the SSH commands below, use `~/.ssh/cuenca` as the operator key or
-substitute your key path. See [host preparation](../docs/operators/install.md#prepare-the-hosts).
+substitute your key path. Run host setup commands as root. See
+[host preparation](../docs/operators/install.md#prepare-the-hosts).
 
 The head reserves 64 GiB for its data image. The installer needs
 another 32 GiB free. For a disposable test, run these commands on
@@ -39,7 +43,7 @@ mkdir -p /etc/cuenca-control
 touch /etc/cuenca-control/state-on-root-disk
 ```
 
-Allow TCP port 22 from the operator's current public address and UDP
+Allow TCP port 22 from the operator's source address and UDP
 port 51820 between the hosts. Allow outbound connections. The installer
 writes a [host firewall](../docs/operators/install.md#prepare-the-hosts).
 Use the operator's address as the hosts see it, including any NAT or VPN.
@@ -157,11 +161,15 @@ files. Use `parity` and your own checkout in the build commands below.
 Edit the remaining settings.
 
 - In [cluster.json](first-cluster/cluster.json), enter the SSH source CIDR
-  of the operator, both public IPv4 addresses and the verified SSH host
-  keys. Generate a [distinct UUID](../docs/operators/install.md#inventory)
+  of the operator, both reachable IPv4 addresses and the verified SSH host
+  keys. For a sudo account, add `"ssh_user": "admin"` to each applicable
+  node, using the actual account name. Generate a [distinct UUID](../docs/operators/install.md#inventory)
   for each host. Keep each UUID for the life of that installation.
 - In [cache-service.json](first-cluster/cache-service.json), set the private
   bucket name and its HTTPS endpoint. Omit the bucket and path from the URL.
+  For AWS S3, set `stores.private.region` to the bucket's region, for example
+  `eu-west-2` for `https://s3.eu-west-2.amazonaws.com`. For Cloudflare R2
+  or the temporary test store, omit `region` to use `auto`.
 - Create [bucket-credentials.json](../docs/operators/install.md#secrets)
   in `~/cuenca-secrets/first`. Set mode 0700 on the directory and 0600
   on the file. Keep it outside Git.
@@ -202,13 +210,16 @@ cuenca cluster --deployment first status
 
 ## Build a public commit
 
-In a separate terminal on the operator machine, replace `CONTROL_IP` with
-the control node's public address. Verify its SSH host key. Keep this
+In a separate terminal on the operator machine, use the login and port
+from the inventory. Verify the control node's SSH host key and keep this
 connection open. The tunnel exposes the client API only on loopback.
 
 ```sh
-ssh -N -o ExitOnForwardFailure=yes -i ~/.ssh/cuenca \
-  -L 127.0.0.1:18097:127.0.0.1:8097 root@CONTROL_IP
+inventory=~/my-deployment/first/cluster.json
+control=$(jq -er '.nodes.control | (.ssh_user // "root") + "@" + .public_ipv4' "$inventory")
+port=$(jq -er '.nodes.control.ssh_port' "$inventory")
+ssh -N -o ExitOnForwardFailure=yes -p "$port" -i ~/.ssh/cuenca \
+  -L 127.0.0.1:18097:127.0.0.1:8097 "$control"
 ```
 
 In the original shell, check out the same commit that the head will build.

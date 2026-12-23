@@ -175,6 +175,16 @@ below. Use the archive from `dist/` on the first publication of this version.
 Back in the Cuenca checkout, choose a new version for each change to
 the release. Use the same version to retry an interrupted upload.
 
+For both `release/publish.py` and `release/native_client.py publish`, use
+`--region eu-west-2` with `--endpoint https://s3.eu-west-2.amazonaws.com`
+for a bucket in London. Substitute the region and endpoint of your bucket.
+The default signing region is `auto` for Cloudflare R2. If you use
+`--archive-bucket`, both buckets must share the endpoint, region and credentials.
+
+For the separate `deploy/runtime/archive_store.py` tool, set `region` in
+its storage JSON alongside `endpoint`, `bucket` and `credentials_file`.
+It also defaults to `auto`.
+
 `release/publish.py` uploads the artifacts of one version to an S3-compatible
 bucket under `releases/cuenca/VERSION/`. It needs the packages of
 `deploy/requirements-storage.txt` and a private credential file
@@ -218,8 +228,17 @@ to replace an object that exists with other content. The command prints the
 manifest's URL, SHA-256 and size. Publish these values in the release notes.
 
 Keep runtime configuration, credentials, source archives and operator state
-outside the public release prefix. The installer accepts any public or
-authenticated HTTPS origin with these files. The optional
+outside the public release prefix. Provide direct HTTPS URLs accessible to
+the operator and build hosts without credentials, query strings or redirects.
+Serve runtime archives with the exact Content-Length and no additional
+encoding. A network-restricted origin works if all callers can reach it.
+
+The release publisher checks for existing keys before uploading. On
+[AWS S3](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html),
+grant the publisher `s3:ListBucket` on the bucket so that a missing object
+returns 404, along with read and write access to the release objects.
+
+The optional
 [release reader](../../deploy/integrations/cloudflare/releases/README.md) serves
 only the release prefix from an R2 bucket. A separate public bucket serves the
 native cache of public projects and the runtime archives.

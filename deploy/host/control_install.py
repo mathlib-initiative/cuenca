@@ -56,6 +56,7 @@ sys.path.insert(0, str(HERE))
 import configure  # noqa: E402
 import contracts  # noqa: E402
 import native_cache_config  # noqa: E402
+import prerequisites  # noqa: E402
 import publisher_config  # noqa: E402
 import servicetls  # noqa: E402
 
@@ -71,7 +72,7 @@ CONTROL = Path('/opt/cuenca-control')
 RELEASES = CONTROL / 'releases'
 CURRENT = CONTROL / 'current'
 # The state volume (docs/operators/operations.md, "Control node").
-STATE = Path('/var/lib/cuenca-control')
+STATE = prerequisites.CONTROL_STATE
 CONTROLLER_STATE = STATE / 'controller'
 CACHE_STATE = STATE / 'cache'
 CATALOG = STATE / 'catalog'
@@ -79,7 +80,7 @@ WIREGUARD = STATE / 'wireguard'
 WIREGUARD_KEY = WIREGUARD / 'cuenca.key'
 # The operator creates this file on a node that keeps its state on the root disk
 # on purpose (a test node). Without it, STATE must be a mount point.
-STATE_ON_ROOT_DISK = Path('/etc/cuenca-control/state-on-root-disk')
+STATE_ON_ROOT_DISK = prerequisites.STATE_ON_ROOT_DISK
 CONTROLLER_CONFIG = Path('/etc/cuenca-controller')
 CACHE_CONFIG = publisher_config.CACHE_CONFIG
 RECEIPT = Path('/etc/cuenca-control/install.json')
@@ -345,7 +346,11 @@ def check_reserve(payload, root):
     target of the state volume (contracts.free_space_target); the reserve must be below the target."""
     reserve = json.loads((payload / 'controller' / 'controller.json').read_bytes()).get('reserve_bytes')
     volume = os.statvfs(at(root, STATE))
-    target = contracts.free_space_target(volume.f_blocks * volume.f_frsize)
+    validate_reserve(reserve, volume.f_blocks * volume.f_frsize)
+
+
+def validate_reserve(reserve, total_bytes):
+    target = contracts.free_space_target(total_bytes)
     if type(reserve) is not int or not 0 < reserve < target:
         raise ValueError('controller.json: reserve_bytes (%s) must be below the free-space target of %s (%d: 60 GiB, '
                          'at most a quarter of the volume)' % (reserve, STATE, target))
@@ -527,8 +532,7 @@ def install(payload, root=Path('/'), runner=subprocess.run, ready=wait_ready):
     payload, root = Path(payload), Path(root)
     # Checks: nothing on the machine changes until all of them pass.
     refuse_host_installation(root)
-    if not os.path.ismount(at(root, STATE)) and not at(root, STATE_ON_ROOT_DISK).exists():
-        raise ValueError('%s is not a mount point; mount the state volume there (docs/operators/operations.md, "Control node")' % STATE)
+    prerequisites.check_state_mount(at(root, STATE), at(root, STATE_ON_ROOT_DISK))
     control = read_control(payload, root)
     if not (payload / 'controller' / 'controller.json').is_file():
         raise ValueError('the payload has no controller configuration')

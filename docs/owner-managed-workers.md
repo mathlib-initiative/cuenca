@@ -28,12 +28,16 @@ The worker runs compiler jobs for the builds of the cluster. It gives:
 
 ## Requirements
 
-- A dedicated machine. Do not use a shared workstation.
+- A dedicated machine. A VM is suitable if you can administer the guest
+  and the network permits incoming WireGuard traffic. An unprivileged
+  account on a shared host cannot install a worker.
+- HTTPS access to `deb.debian.org` for the pinned Bubblewrap package,
+  the release and toolchain origins, and the cluster's storage endpoint.
 - Debian 13 or Ubuntu 26.04 on amd64, with systemd and cgroup v2. Debian 13 on
   arm64 works only with an arm64 release of the cluster.
 - Root access, and console or rescue access in case the firewall locks out
   your SSH connection.
-- A public IPv4 address that the other cluster machines can reach, and inbound
+- An IPv4 address that the other cluster machines can reach, and inbound
   UDP port 51820 for WireGuard. Open this port in the firewall of your provider.
 - Free disk space on the filesystem of `/var/lib`: the size of the data image
   plus 32 GiB.
@@ -57,7 +61,10 @@ The install changes the machine:
 
 ## Commands
 
-Run all commands as root (`sudo -i`).
+Run all commands as root. If you connect over SSH and use sudo, start a
+root shell with `sudo env SSH_CONNECTION="$SSH_CONNECTION" bash -l`.
+The installer uses this information to check that the firewall will allow
+you to reconnect. At a console, verify the SSH sources and port yourself.
 
 1. Get the tools release from the operator: the URL of its manifest and the
    SHA-256 of the manifest. This information is public, so you can get it

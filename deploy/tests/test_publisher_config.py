@@ -11,6 +11,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'host'))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
+import cache_service_config as service_config
 import publisher_config as p
 
 EXTERNAL = 'b66e7fef-1d20-410b-8238-1bff998882a4'
@@ -31,28 +33,40 @@ class PublisherConfiguration(unittest.TestCase):
                     projects=projects or {'rh': {'store': 'private', 'scope': 'leanprover-community/riemann-hypothesis',
                                                 'revision_maps': True, 'platform_independent': True}})
 
+    def test_region_is_a_service_setting_only(self):
+        service = self.service()
+        store = service['stores']['private']
+        original = service_config.operator_policy(service)
+        store['region'] = 'eu-west-2'
+        self.assertEqual(service_config.validate_service(service)['stores']['private']['region'], 'eu-west-2')
+        self.assertEqual(service_config.operator_policy(service), original)
+        for region in (None, False, 1, '', 'eu west', 'eu-west-2/', 'west\n'):
+            store['region'] = region
+            with self.subTest(region=region), self.assertRaisesRegex(ValueError, 'region'):
+                service_config.validate_service(service)
+
     def test_operator_policy_is_public_and_every_setting_is_required(self):
-        policy = p.operator_policy(p.validate_service(self.service()))
+        policy = service_config.operator_policy(service_config.validate_service(self.service()))
         self.assertEqual(policy, dict(self.public, version=1))
-        for field in p.SERVICE_FIELDS:
+        for field in service_config.SERVICE_FIELDS:
             value = self.service(); del value[field]
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'fields'):
-                p.validate_service(value)
+                service_config.validate_service(value)
         for field, value in [('endpoint', 'http://cache.example.org'), ('endpoint', 'https://user@cache.example.org'),
                              ('bucket', 'INVALID'), ('credentials_file', '/secret/key'),
                              ('credentials_file', '/config/cache.json'), ('public', 'yes')]:
             service = self.service()
             service['stores']['private'][field] = value
             with self.subTest(field=field, value=value), self.assertRaises(ValueError):
-                p.validate_service(service)
+                service_config.validate_service(service)
         for change in ({'scope': 'a/../b'}, {'store': 'missing'}, {'revision_maps': False}, {'scope': 'not-a-repository'}):
             service = self.service()
             service['projects']['rh'].update(change)
             with self.subTest(change=change), self.assertRaises(ValueError):
-                p.validate_service(service)
+                service_config.validate_service(service)
         service = self.service()
         service['stores']['private']['endpoint'] = 'https://s3.us-east-1.amazonaws.com'
-        p.validate_service(service)
+        service_config.validate_service(service)
 
     def test_large_catalog_and_host_policy(self):
         service = self.service()
@@ -61,22 +75,22 @@ class PublisherConfiguration(unittest.TestCase):
             service['stores'][name] = dict(service['stores']['private'], bucket=name)
             service['projects'][name] = dict(service['projects']['rh'], scope=f'owner/{name}', store=name)
             service['projects'][name + '-sibling'] = dict(service['projects'][name])
-        host = p.operator_policy(p.validate_service(service))
+        host = service_config.operator_policy(service_config.validate_service(service))
         self.assertEqual(len(host['destinations']), 41)
         with patch.object(p, 'HOST_POLICY_BYTES', len(json.dumps(host, indent=2)) + 1):
             with self.assertRaisesRegex(ValueError, 'too large'):
-                p.operator_policy(service)
+                service_config.operator_policy(service)
 
     def test_monorepo_uses_one_publication_destination(self):
         service = self.service()
         service['stores']['other'] = dict(service['stores']['private'], bucket='another-cache')
         original = service['projects']['rh']
         service['projects']['second'] = dict(original)
-        p.validate_service(service)
+        service_config.validate_service(service)
         for change in (dict(scope=original['scope'].upper()), dict(store='other'), dict(platform_independent=False)):
             service['projects']['second'] = dict(original, **change)
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'identical'):
-                p.validate_service(service)
+                service_config.validate_service(service)
 
     def test_the_read_gateway_takes_no_port_of_the_control_node(self):
         import contracts
@@ -86,19 +100,19 @@ class PublisherConfiguration(unittest.TestCase):
             service = self.service()
             service['listen'] = '10.79.0.10:' + port
             with self.subTest(port=port):
-                p.validate_service(service)
+                service_config.validate_service(service)
         # The reserved ports are refused as numbers: a leading zero names the same port.
         for port in ('8095', '8097', '8098', '8101', '08098', '008101', '0000008095'):
             service = self.service()
             service['listen'] = '10.79.0.10:' + port
             with self.subTest(port=port), self.assertRaisesRegex(ValueError, 'read gateway: port %d is reserved' % int(port)):
-                p.validate_service(service)
+                service_config.validate_service(service)
         # Other text is no port: signs, spaces, non-ASCII digits, out of range.
         for port in ('', '+8096', ' 8096', '8096 ', '٨٠٩٦', '²', '1023', '65536', '0', '9' * 17, '80.96'):
             service = self.service()
             service['listen'] = '10.79.0.10:' + port
             with self.subTest(port=port), self.assertRaisesRegex(ValueError, 'private IPv4 address and port'):
-                p.validate_service(service)
+                service_config.validate_service(service)
 
     def test_credential_files_take_no_name_of_the_configuration_directory(self):
         # The files and mount points of the installation, and the token files of earlier releases.
@@ -132,7 +146,7 @@ class PublisherConfiguration(unittest.TestCase):
         self.assertEqual(config['projects']['rh']['store'], 'public')
         self.assertEqual(config['build_records_store'], 'private')
         self.assertEqual(p.credential_files(service), {'/config/credentials.json': 'bucket-credentials.json'})
-        destinations = p.operator_policy(service)['destinations']
+        destinations = service_config.operator_policy(service)['destinations']
         self.assertEqual([entry['bucket'] for entry in destinations], ['example-public-cache', 'private-cache'])
         for change in ('records', 'no-revisions', 'duplicate-store', 'missing-store'):
             value = copy.deepcopy(service)
@@ -141,30 +155,30 @@ class PublisherConfiguration(unittest.TestCase):
             elif change == 'duplicate-store': value['stores']['public']['bucket'] = 'private-cache'
             else: value['projects']['rh']['store'] = 'absent'
             with self.subTest(change=change), self.assertRaises(ValueError):
-                p.validate_service(value)
+                service_config.validate_service(value)
         for endpoint in (service['stores']['private']['endpoint'] + ':443',
                          service['stores']['private']['endpoint'].upper()):
             duplicate = copy.deepcopy(service)
             duplicate['stores']['public'].update(endpoint=endpoint, bucket='private-cache')
             with self.subTest(endpoint=endpoint), self.assertRaisesRegex(ValueError, 'distinct'):
-                p.validate_service(duplicate)
+                service_config.validate_service(duplicate)
         service['stores']['public']['credentials_file'] = '/config/public-credentials.json'
         self.assertEqual(p.credential_files(service), {'/config/credentials.json': 'bucket-credentials.json',
                                                        '/config/public-credentials.json': 'public-credentials.json'})
 
     def test_projects_do_not_change_the_host_policy_and_match_native_projects(self):
-        service = p.validate_service(self.service(
+        service = service_config.validate_service(self.service(
             rh={'store': 'private', 'scope': 'cuenca/rh/base', 'revision_maps': False, 'platform_independent': False},
             tauceti={'store': 'private', 'scope': 'TauCetiProject/TauCeti', 'revision_maps': True, 'platform_independent': False}))
-        policy = p.operator_policy(service)
+        policy = service_config.operator_policy(service)
         self.assertEqual(policy, dict(self.public, version=1))
-        p.check_projects(service, ['rh', 'tauceti'])
+        service_config.check_projects(service, ['rh', 'tauceti'])
         for native in (['rh'], ['rh', 'tauceti', 'third']):
             with self.subTest(native=native), self.assertRaisesRegex(ValueError, 'differ'):
-                p.check_projects(service, native)
-        service = p.validate_service(self.service(a={'store': 'private', 'scope': 'x/y/z', 'revision_maps': False, 'platform_independent': False},
+                service_config.check_projects(service, native)
+        service = service_config.validate_service(self.service(a={'store': 'private', 'scope': 'x/y/z', 'revision_maps': False, 'platform_independent': False},
                                                   b={'store': 'private', 'scope': 'u/v/w', 'revision_maps': False, 'platform_independent': False}))
-        self.assertEqual(p.operator_policy(service), policy)
+        self.assertEqual(service_config.operator_policy(service), policy)
 
     def fixture_payload(self):
         payload = self.root/'payload';payload.mkdir()

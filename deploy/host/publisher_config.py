@@ -1,14 +1,4 @@
-"""Deployment policy of the cache service and the hosts' upload capabilities.
-
-The operator's cache service configuration (cache-service.json of the cluster
-directory) names the read gateway listener, named object stores and one object scope per
-native project. It holds no secret. Each host receives only its upload policy
-(cache-publisher.json): the destinations and its own
-installation identity. The Go cache service (go/cmd/cuenca-cache) holds the
-bucket credential. A host holds no credential of the cache: the cache service
-calls its cache outbox routes with its own certificate (role cache).
-"""
-import ipaddress
+"""Validate and install the fixed upload destinations and identity of each build host."""
 import json
 import os
 from pathlib import Path
@@ -19,20 +9,13 @@ import time
 import urllib.error
 from urllib.parse import urlsplit
 
-from contracts import listener_port
 from host_identity import instance_id, is_instance_id
 import servicetls
 
-SHA = re.compile(r'[a-f0-9]{64}\Z')
-PROJECT = re.compile(r'[a-z0-9][a-z0-9-]{0,63}\Z')
-SCOPE = re.compile(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\Z')
-REPOSITORY = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9_.-]*\Z')
 BUCKET = re.compile(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\Z')
 # A lowercase DNS name; the owner fixes the exact authority of the bucket provider.
 HOSTNAME = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\Z')
 HOST_POLICY_BYTES = 1 << 20  # go/internal/cacheoutbox.configLimit
-SERVICE_FIELDS = {'listen', 'allow_cidr', 'stores', 'build_records_store', 'projects'}
-PROJECT_FIELDS = {'store', 'scope', 'revision_maps', 'platform_independent'}
 CREDENTIAL_FILE = re.compile(r'/config/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\Z')
 # The names in the cache service's configuration directory that a credential file never takes: the
 # files and mount points of the installation, and the token files of earlier releases
@@ -63,11 +46,6 @@ def arguments(config):
     return ['--publisher-config', '/config/cache-publisher.json']
 
 
-def valid_scope(scope):
-    return (isinstance(scope, str) and len(scope) <= 200 and bool(SCOPE.fullmatch(scope))
-            and not {'.', '..'} & set(scope.split('/')))
-
-
 def valid_endpoint(raw):
     """An HTTPS authority without user, path, query or fragment."""
     if not isinstance(raw, str):
@@ -83,68 +61,6 @@ def valid_endpoint(raw):
             and (port is None or 1 <= port <= 65535))
 
 
-def validate_service(value):
-    """The operator's cache service configuration; it holds no secret."""
-    if not isinstance(value, dict) or set(value) != SERVICE_FIELDS:
-        raise ValueError('cache service configuration fields: listen, allow_cidr, stores, build_records_store, projects')
-    try:
-        address, _, port = value['listen'].rpartition(':')
-        listen = ipaddress.IPv4Address(address)
-        network = ipaddress.IPv4Network(value['allow_cidr'])
-    except (AttributeError, ValueError):
-        raise ValueError('the read gateway listens on a private IPv4 address and port inside allow_cidr') from None
-    if (not listen.is_private or listen not in network or not listener_port(port, "read gateway")
-            or not any(network.subnet_of(ipaddress.IPv4Network(n)) for n in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))):
-        raise ValueError('the read gateway listens on a private IPv4 address and port inside allow_cidr')
-    stores = value['stores']
-    if not isinstance(stores, dict) or not stores:
-        raise ValueError('cache stores must name at least one destination')
-    destinations = set()
-    for name, store in stores.items():
-        if (not isinstance(name, str) or not PROJECT.fullmatch(name) or not isinstance(store, dict)
-                or set(store) - {'public'} != {'endpoint', 'bucket', 'credentials_file'}):
-            raise ValueError('a cache store needs endpoint, bucket and credentials_file; public is optional')
-        if not valid_endpoint(store['endpoint']):
-            raise ValueError('the bucket endpoint must be an HTTPS authority without path, query or user')
-        if not isinstance(store['bucket'], str) or not BUCKET.fullmatch(store['bucket']):
-            raise ValueError('invalid cache bucket')
-        credential_secret(store['credentials_file'])
-        if type(store.get('public', False)) is not bool:
-            raise ValueError('store public must be a boolean')
-        endpoint = urlsplit(store['endpoint'])
-        location = (endpoint.hostname.lower(), endpoint.port or 443, store['bucket'])
-        if location in destinations:
-            raise ValueError('cache store destinations must be distinct')
-        destinations.add(location)
-    records = value['build_records_store']
-    if not isinstance(records, str) or records not in stores or stores[records].get('public', False):
-        raise ValueError('build_records_store must name a private cache store')
-    projects = value['projects']
-    if not isinstance(projects, dict) or not projects:
-        raise ValueError('cache projects must name at least one controller project')
-    scopes = {}
-    for name, entry in projects.items():
-        if (not isinstance(name, str) or not PROJECT.fullmatch(name) or not isinstance(entry, dict)
-                or set(entry) != PROJECT_FIELDS):
-            raise ValueError('a cache project has exactly store, scope, revision_maps and platform_independent')
-        if not isinstance(entry['store'], str) or entry['store'] not in stores:
-            raise ValueError('cache project store must name a configured store')
-        if stores[entry['store']].get('public', False) and entry['revision_maps'] is not True:
-            raise ValueError('a public cache store requires revision_maps')
-        if not valid_scope(entry['scope']):
-            raise ValueError('invalid cache project scope')
-        if scopes.setdefault(entry['scope'].lower(), entry) != entry:
-            raise ValueError('projects sharing a repository need identical scope, store and revision settings')
-        revision = entry['revision_maps']
-        if type(revision) is not bool or type(entry['platform_independent']) is not bool:
-            raise ValueError('revision_maps and platform_independent are booleans')
-        if revision and not REPOSITORY.fullmatch(entry['scope']):
-            raise ValueError('revision maps need the OWNER/REPO scope')
-        if entry['platform_independent'] and not revision:
-            raise ValueError('platform_independent applies only to revision maps')
-    return value
-
-
 def credential_secret(path):
     """The secret name for a credential file in the cache service's configuration."""
     match = CREDENTIAL_FILE.fullmatch(path) if isinstance(path, str) else None
@@ -156,12 +72,6 @@ def credential_secret(path):
 def credential_files(service):
     return {entry['credentials_file']: credential_secret(entry['credentials_file'])
             for entry in service['stores'].values()}
-
-
-def host_fields(service):
-    """The configured upload destinations shared by every host."""
-    destinations = {(store['endpoint'].rstrip('/'), store['bucket']) for store in service['stores'].values()}
-    return dict(destinations=[dict(endpoint=endpoint, bucket=bucket) for endpoint, bucket in sorted(destinations)])
 
 
 def validate_host_config(cfg):
@@ -218,18 +128,6 @@ def atomic(path, data, mode=0o600):
             os.close(directory)
     finally:
         Path(temporary).unlink(missing_ok=True)
-
-
-def operator_policy(service):
-    """The host upload policy of the operator's validated cache service configuration."""
-    return validate_host_config(dict(host_fields(service), version=1))
-
-
-def check_projects(service, projects):
-    """The cache service projects must be exactly the native controller projects."""
-    if set(service['projects']) != set(projects):
-        raise ValueError('cache service projects differ from the native controller projects: '
-                         + ', '.join(sorted(set(service['projects']) ^ set(projects))))
 
 
 def host_policy(policy, node):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep a verified runtime archive in private R2 for a fresh deployment.
+"""Keep a verified runtime archive in a private S3-compatible bucket for a fresh deployment.
 
 Run it with the pinned storage SDK on an operator host. It does not load Docker
 images, install services or change the native cache.

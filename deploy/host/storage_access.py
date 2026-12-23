@@ -1,4 +1,4 @@
-"""Operator access to the private bucket for runtime archives.
+"""S3 access for release publishers and private runtime archives.
 
 Operator tools such as runtime/archive_store.py use the
 pinned storage SDK (requirements-storage.txt) with an explicit storage
@@ -25,8 +25,15 @@ def owned_file(path, private=False):
     return path
 
 
+def signing_region(value):
+    """Check one SigV4 scope component without a provider-specific list of regions."""
+    if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', value):
+        raise ValueError('invalid S3 signing region')
+    return value
+
+
 def load_config(path):
-    """{"endpoint", "bucket", "credentials_file"}; other fields are ignored."""
+    """{"endpoint", "bucket", "credentials_file", optional "region"}; other fields are ignored."""
     cfg = json.loads(owned_file(path).read_bytes())
     endpoint = urlsplit(cfg.get('endpoint', ''))
     if (endpoint.scheme != 'https' or not endpoint.hostname or endpoint.username or endpoint.password
@@ -36,6 +43,7 @@ def load_config(path):
         raise ValueError('invalid storage bucket')
     if not isinstance(cfg.get('credentials_file'), str) or not Path(cfg['credentials_file']).is_absolute():
         raise ValueError('storage credentials path must be absolute')
+    cfg['region'] = signing_region(cfg.get('region', 'auto'))
     return cfg
 
 
@@ -48,11 +56,16 @@ def credential(path):
 
 
 def sdk_client(cfg, *, max_pool_connections=10):
-    # The pinned SDK signs every request; no custom signing.
+    access, secret = credential(cfg['credentials_file'])
+    return s3_client(endpoint=cfg['endpoint'], region=cfg['region'], access_key=access, secret_key=secret,
+                     max_pool_connections=max_pool_connections)
+
+
+def s3_client(*, endpoint, region, access_key, secret_key, max_pool_connections=10):
+    """Build a path-style SigV4 client from explicit operator inputs."""
     import boto3
     from botocore.config import Config
-    access, secret = credential(cfg['credentials_file'])
-    return boto3.client('s3', endpoint_url=cfg['endpoint'], region_name='auto',
-                        aws_access_key_id=access, aws_secret_access_key=secret,
+    return boto3.client('s3', endpoint_url=endpoint, region_name=region,
+                        aws_access_key_id=access_key, aws_secret_access_key=secret_key,
                         config=Config(signature_version='s3v4', s3={'addressing_style': 'path'},
                                       max_pool_connections=max_pool_connections))

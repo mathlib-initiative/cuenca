@@ -102,6 +102,7 @@ type Host struct {
 // StoreConfig is one S3 destination. Stores may share a credentials file.
 type StoreConfig struct {
 	Endpoint        string `json:"endpoint"`
+	Region          string `json:"region,omitempty"`
 	Bucket          string `json:"bucket"`
 	CredentialsFile string `json:"credentials_file"`
 	// Public enables public cache headers and requires revision maps.
@@ -210,6 +211,9 @@ func (c Config) Validate() error {
 	for name, store := range c.Stores {
 		if !projectPattern.MatchString(name) || !objectstore.ValidBucket(store.Bucket) || !cleanAbsolute(store.CredentialsFile) {
 			return fmt.Errorf("invalid cache store %q", name)
+		}
+		if !objectstore.ValidRegion(store.Region) {
+			return fmt.Errorf("store %q: invalid signing region", name)
 		}
 		if err := objectstore.ValidEndpoint(store.Endpoint); err != nil {
 			return fmt.Errorf("store %q: %w", name, err)

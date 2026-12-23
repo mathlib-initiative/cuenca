@@ -64,10 +64,17 @@ It includes certificates for the heads and control services.
 The cluster has these external parts:
 
 - An S3-compatible bucket (required). The cache service writes the native Lake
-  artifacts and revision maps there. Cloudflare R2 works. The cache service
-  signs every request for the region `auto` and uses path-style addresses
-  (`https://ENDPOINT/BUCKET/KEY`). Another provider works only if it accepts
-  both, at an HTTPS endpoint. AWS S3 refuses the region `auto`.
+  artifacts and revision maps there. Use an HTTPS endpoint that accepts
+  path-style addresses (`https://ENDPOINT/BUCKET/KEY`). Set the signing
+  region for each store in `cache-service.json`. The default is `auto`
+  for Cloudflare R2. For AWS S3, use the bucket's region.
+  The service uses a static key pair, presigned GET and PUT, Content-MD5,
+  object metadata, ETags and conditional writes (`If-None-Match` and `If-Match`).
+  Grant object read and write access. With revision maps enabled, a HEAD
+  request for a missing map must return 404. On [AWS S3](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html)
+  this requires `s3:ListBucket` on the bucket in addition to `s3:GetObject`
+  and `s3:PutObject` on the objects. Without it, S3 returns 403 and publication
+  cannot create the first map.
 - A way to reach the client API (required for clients). The controller serves
   the client API only on `127.0.0.1:8097` of the control node, and the hosts
   accept no public inbound HTTP or HTTPS. The tools install a Cloudflare
@@ -90,10 +97,12 @@ and SSH host keys in the [inventory](#inventory). Each host needs:
   amd64 or arm64 (the `architecture` of its runtime record), and every host,
   the control node too, must have it. Published releases are for amd64. Ubuntu
   works only on amd64.
-- Root SSH access from your operator machine, and an `ssh-ed25519` host key
-  that you get through a trusted channel.
-- A public IPv4 address. Two hosts on a shared private network can use private
-  addresses for their WireGuard traffic instead.
+- SSH access as root or as a user with noninteractive sudo. Get the
+  `ssh-ed25519` host key through a trusted channel.
+- An IPv4 address reachable from the operator and the other hosts. The
+  `public_ipv4` field can hold a routed private address. Hosts on a shared
+  private network can use separate addresses for WireGuard. Keep every
+  transport address distinct from the overlay addresses.
 
 A build machine also needs local disk for the data filesystem (`data_gib`).
 The installer reserves the full size of `/var/lib/cuenca-data.img`, including
@@ -107,7 +116,10 @@ for the runtime archive that it writes and a small margin. A host without a
 data image needs 13 GiB free there. If `/opt` is on another disk, that disk
 needs 13 GiB for the runtime and 12 GiB for each pinned toolchain. If
 `/var/tmp` is on another disk, that disk needs 3 GiB.
-`check` reports the free space of every host at `hosts.NAME.disk`.
+The online check reports free space at `hosts.NAME.disk`. On the control
+node it checks the state mount or test marker and compares available space
+on the state filesystem with `reserve_bytes`. The check does not access the
+bucket. Verify publication and collection with the [first build](../../examples/first-cluster.md).
 The installer installs Docker from the distribution. If Docker is already
 installed, it must use its classic image store, not the containerd image store
 ([workers](workers.md#machine-requirements)).
@@ -125,14 +137,23 @@ mkdir -p /etc/cuenca-control
 touch /etc/cuenca-control/state-on-root-disk
 ```
 
-The tools connect with one SSH key. Make a key for the cluster on the operator
-machine, and add its public key to `/root/.ssh/authorized_keys` on each host,
-or give it to the provider when you create the host:
+The tools connect with one SSH key. Make a key on the operator machine and
+authorize its public key for the login account on each managed host.
 
 ```sh
 ssh-keygen -t ed25519 -f ~/.ssh/cuenca -C cuenca-operator
 cat ~/.ssh/cuenca.pub
 ```
+
+The login defaults to `root`. For a cloud image that authorizes another
+account, set `"ssh_user": "admin"` (or the image's login name) on that
+node in `cluster.json`. Cuenca runs commands with `sudo -n`. The account
+needs full root privileges without a password or terminal. Test with
+`ssh -T -i ~/.ssh/cuenca admin@HOST sudo -n id -u` and expect `0`.
+
+The installer checks the source address and destination port that the SSH
+server sees against the proposed firewall. Account for bastions and NAT.
+Keep console access for recovery.
 
 The installer writes an nftables policy on every host. It drops all inbound
 traffic except:
@@ -144,12 +165,22 @@ traffic except:
   coordinator and the build workers) accept this traffic. On the control node,
   only the port of the cache service's read gateway accepts it.
 
-Set the same inbound rules in the provider firewall. Allow outbound traffic.
-The hosts download packages and the runtime over HTTPS and use the bucket. The
-heads fetch project sources from GitHub. The controller calls GitHub for login
-and workload identity, and the observer reads `raw.githubusercontent.com`. The
-Cloudflare connector connects to the Cloudflare network on port 7844 (TCP and
-UDP).
+Set the same inbound rules in the provider firewall. Allow these outbound connections.
+
+- All hosts need their distribution package repositories. Each new build
+  host also downloads pinned Bubblewrap directly from `deb.debian.org`
+  over HTTPS and fetches the runtime and toolchains from the release origins.
+- Heads fetch hosted sources directly from `github.com` over HTTPS at a
+  public IPv4 address. This path disables Git proxies and redirects.
+- The cache service connects directly to the bucket. Heads and workers
+  use signed URLs for uploads. The head can retry a worker upload.
+  For cold restores, Lake inside the build runtime must also reach and
+  trust the bucket. Install any private CA in the runtime as well as on hosts.
+- Clients that run `collect --cache` need HTTPS access to the configured
+  cache origin. An SSH tunnel to the API carries only API traffic.
+- The controller calls GitHub for login and workload identity. The observer
+  reads `raw.githubusercontent.com`. The optional Cloudflare connector uses
+  port 7844 (TCP and UDP).
 
 ## Install the tools
 
@@ -293,8 +324,8 @@ identity:
 - Set `REPLACE_WITH_R2_ACCOUNT_ID` to the account ID and
   `REPLACE_WITH_R2_BUCKET` to the private bucket for build records.
   Set `REPLACE_WITH_PUBLIC_R2_BUCKET` to a separate public bucket for
-  artifacts and revision maps. For another provider that accepts the
-  region `auto` and path-style addresses, replace each `endpoint`.
+  artifacts and revision maps. For another provider, replace each
+  `endpoint` and set the corresponding `region`.
 - The `scope` and the `mathlib_cache_directory` of each `profile.json`: the
   GitHub repository of that project, as `OWNER/REPO`, and
   `/state/artifact-cache/mathlib-PROJECT`.
@@ -356,7 +387,7 @@ Every node has these fields:
   (`python3 -c 'import uuid; print(uuid.uuid4())'`) and keep it. A replaced
   machine gets a new UUID. Do not use the UUIDs of the example.
 - `public_ipv4`, `overlay_ipv4`, `ssh_host_key` and `ssh_port`.
-- Optional: `operator_cidrs` (instead of the top-level value), and
+- Optional: `ssh_user` (defaults to `root`), `operator_cidrs` (overrides the cluster value), and
   `private_ipv4` together with `private_network`. Two hosts with the same
   `private_network` name use their private addresses for WireGuard.
 
@@ -593,18 +624,35 @@ private read gateway and answers client cache exports.
   controller's private and public APIs, the dashboard's default, and the
   export API of the cache service. The installer refuses them on any address,
   also with leading zeros (`08098` is 8098).
-- `stores`: named S3 destinations. Each store has `endpoint`, `bucket`,
-  `credentials_file` and optional `public` (default false). The endpoint is an
-  HTTPS authority without a path, of a provider that accepts the region
-  `auto` and path-style addresses. `public: true` sets immutable artifact
-  headers and revalidation headers for revision maps; the operator exposes
-  that bucket through its public domain.
+- `stores` lists the named S3 destinations. Each store requires `endpoint`,
+  `bucket` and `credentials_file`. Use an HTTPS endpoint without a path.
+  The optional `region` selects the signing region for this store, including
+  presigned uploads and downloads. It defaults to `auto`. Set `public` to
+  `true` for immutable artifact headers and revision map revalidation.
+  The operator exposes public buckets through their public domains.
 - `projects`: one entry for each project of the policy, with the same names.
   Its required `store` selects one named store. `scope` is the project's
   `OWNER/REPO`; artifact keys are `artifacts/SCOPE/HASH.art`. `revision_maps`
   and `platform_independent` have the same meaning as in the policy.
 - `build_records_store`: a named store with `public` false. Build records go
   only to that store, independently of the projects' destinations.
+
+For example, an AWS S3 bucket in London uses this entry under `stores`.
+
+```json
+{
+  "private": {
+    "endpoint": "https://s3.eu-west-2.amazonaws.com",
+    "region": "eu-west-2",
+    "bucket": "example-cuenca-builds",
+    "credentials_file": "/config/credentials.json"
+  }
+}
+```
+
+Set the region explicitly even when the endpoint contains it. The service
+uses the configured access key and secret key. The hosts need network
+access to the endpoint to upload artifacts with presigned URLs.
 
 Each project publishes to one store. For a monorepo, use the same store,
 `OWNER/REPO` scope and revision settings for every package. Give each
@@ -708,7 +756,8 @@ python3 -I -c 'import secrets; print(secrets.token_hex(32))' > observer-token
 ```
 
 Edit `bucket-credentials.json` and put in a key pair that can read and write
-its configured stores. Create any separately named store credentials in the
+its configured stores. See [bucket permissions](#topology) for revision maps.
+Create any separately named store credentials in the
 same format and with the same permissions. Write `tunnel-credentials.json` in the
 [next steps](#publish-the-client-api-with-cloudflare-tunnel).
 
@@ -809,6 +858,13 @@ every secret of `secrets.json` is in one source, and that each secret file is
 private. The CI workflow runs `check --offline`. The control node checks the
 value ranges of the policy and the controller limits when `apply` installs
 them.
+
+The online check and `apply` test the operator's signing capability and
+the readiness of the managed hosts. They check the SSH session against
+the new firewall, the control volume against the controller reserve and
+the image store on heads with a running Docker daemon. During growth,
+`apply` skips these checks on existing worker-only hosts. Peer updates
+can proceed while the state volume is below the request intake reserve.
 
 `apply` reads every input from the cluster directory. It first checks that the
 directory is committed, that the release directory is the pinned one and that
